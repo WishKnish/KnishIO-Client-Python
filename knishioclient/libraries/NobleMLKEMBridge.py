@@ -85,7 +85,7 @@ class NobleMLKEMBridge:
         secret keys in argv are readable by every local user (ps, /proc/<pid>/cmdline).
 
         Args:
-            command: 'keygen', 'encaps' or 'decaps'
+            command: 'keygen', 'encaps', 'decaps' or 'mldsa-sign'
             args: Command arguments (e.g., [seedHex, '1024'])
 
         Returns:
@@ -225,6 +225,33 @@ class NobleMLKEMBridge:
         shared_secret = base64.b64decode(result['sharedSecret'])
 
         return shared_secret
+
+    @classmethod
+    def mldsa_sign(cls, seed_hex: str, message: bytes, rnd_hex: str, context: bytes = b'') -> bytes:
+        """
+        ML-DSA-87 signature (pure) under the key derived from a 32-byte seed, with the given
+        32-byte signing randomness (64 zeros: the FIPS 204 deterministic variant) and context.
+
+        Args:
+            seed_hex: 64 hex characters (32 bytes)
+            message: message bytes
+            rnd_hex: 64 hex characters (32 bytes)
+            context: FIPS 204 context, at most 255 bytes
+
+        Returns:
+            The 4627-byte signature
+
+        Raises:
+            RuntimeError: If bridge command fails
+        """
+        import base64
+        result = cls._execute_command('mldsa-sign', [
+            seed_hex, base64.b64encode(message).decode('ascii'), rnd_hex, base64.b64encode(context).decode('ascii'),
+        ])
+        signature = base64.b64decode(result.get('signature', ''))
+        if len(signature) != 4627:
+            raise RuntimeError('Invalid response from Noble ML-DSA bridge: missing signature')
+        return signature
 
     @classmethod
     def is_available(cls) -> bool:

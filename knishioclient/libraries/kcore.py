@@ -33,6 +33,9 @@ int kcore_mlkem1024_decaps(const uint8_t ct[1568], const uint8_t sk[3168], uint8
 int kcore_mlkem768_keypair(const uint8_t seed[64], uint8_t pk[1184], uint8_t sk[2400]);
 int kcore_mlkem768_encaps(const uint8_t pk[1184], const uint8_t coins[32], uint8_t ct[1088], uint8_t ss[32]);
 int kcore_mlkem768_decaps(const uint8_t ct[1088], const uint8_t sk[2400], uint8_t ss[32]);
+int kcore_mldsa87_keypair(const uint8_t seed[32], uint8_t pk[2592], uint8_t sk[4896]);
+int kcore_mldsa87_sign(const uint8_t sk[4896], const uint8_t *msg, size_t msglen, const uint8_t *ctx, size_t ctxlen, const uint8_t rnd[32], uint8_t sig[4627]);
+int kcore_mldsa87_verify(const uint8_t pk[2592], const uint8_t *msg, size_t msglen, const uint8_t *ctx, size_t ctxlen, const uint8_t sig[4627]);
 """
 
 _NAMES = {'linux': 'libkcore.so', 'darwin': 'libkcore.dylib', 'win32': 'kcore.dll'}
@@ -42,6 +45,12 @@ _MLKEM_SIZES = {1024: (1568, 3168, 1568), 768: (1184, 2400, 1088)}
 _SEED_BYTES = 64
 _COINS_BYTES = 32
 _SS_BYTES = 32
+_MLDSA_SEED_BYTES = 32
+_MLDSA_PK_BYTES = 2592
+_MLDSA_SK_BYTES = 4896
+_MLDSA_SIG_BYTES = 4627
+_MLDSA_CONTEXT_MAX_BYTES = 255
+_MLDSA_RND_BYTES = 32
 
 # Load result, filled by _ensure(): _state is None (not attempted), 'off', 'ok' or 'failed'.
 _state: str | None = None
@@ -248,3 +257,73 @@ def mlkem768_encaps(pk) -> tuple[bytes, bytes] | None:
 
 def mlkem768_decaps(ct, sk) -> bytes | None:
     return _decaps(768, ct, sk)
+
+
+def _mldsa_lib():
+    """(ffi, lib) when libkcore is loaded and exports ML-DSA-87 (0.3.0+), else None."""
+    if not _ensure() or not hasattr(_lib, 'kcore_mldsa87_keypair'):
+        return None
+    return _ffi, _lib
+
+
+def has_mldsa() -> bool:
+    return _mldsa_lib() is not None
+
+
+def mldsa87_keypair(seed) -> tuple[bytes, bytes] | None:
+    """ML-DSA-87 (public key, expanded secret key) from a 32-byte seed."""
+    if not isinstance(seed, (bytes, bytearray)) or len(seed) != _MLDSA_SEED_BYTES:
+        return None
+    loaded = _mldsa_lib()
+    if loaded is None:
+        return None
+    ffi, lib = loaded
+    pk = ffi.new(f'uint8_t[{_MLDSA_PK_BYTES}]')
+    sk = ffi.new(f'uint8_t[{_MLDSA_SK_BYTES}]')
+    try:
+        if lib.kcore_mldsa87_keypair(bytes(seed), pk, sk) != 0:
+            return None
+        return bytes(ffi.buffer(pk)), bytes(ffi.buffer(sk))
+    finally:
+        _zero(ffi, sk)
+
+
+def mldsa87_sign(sk, message, rnd=None, context=b'') -> bytes | None:
+    """ML-DSA-87 signature (pure, FIPS 204 context of at most 255 bytes). ``rnd`` None draws fresh
+    randomness (hedged); 32 zero bytes give the FIPS 204 deterministic variant."""
+    if (not isinstance(sk, (bytes, bytearray)) or len(sk) != _MLDSA_SK_BYTES
+            or not isinstance(message, (bytes, bytearray))
+            or not isinstance(context, (bytes, bytearray)) or len(context) > _MLDSA_CONTEXT_MAX_BYTES
+            or (rnd is not None and (not isinstance(rnd, (bytes, bytearray)) or len(rnd) != _MLDSA_RND_BYTES))):
+        return None
+    loaded = _mldsa_lib()
+    if loaded is None:
+        return None
+    ffi, lib = loaded
+    skb = ffi.new(f'uint8_t[{_MLDSA_SK_BYTES}]', bytes(sk))
+    rndb = ffi.new(f'uint8_t[{_MLDSA_RND_BYTES}]', bytes(rnd) if rnd is not None else os.urandom(_MLDSA_RND_BYTES))
+    sig = ffi.new(f'uint8_t[{_MLDSA_SIG_BYTES}]')
+    ctx = bytes(context) if context else ffi.NULL
+    try:
+        if lib.kcore_mldsa87_sign(skb, bytes(message), len(message), ctx, len(context), rndb, sig) != 0:
+            return None
+        return bytes(ffi.buffer(sig))
+    finally:
+        _zero(ffi, skb)
+        _zero(ffi, rndb)
+
+
+def mldsa87_verify(pk, message, sig, context=b'') -> bool | None:
+    """True when ``sig`` is a valid ML-DSA-87 signature (pure) under ``context``; wrong-length keys
+    or signatures and contexts over 255 bytes give False. None when libkcore (or its ML-DSA
+    symbols) is not in use."""
+    if not all(isinstance(x, (bytes, bytearray)) for x in (pk, message, sig, context)):
+        return None
+    loaded = _mldsa_lib()
+    if loaded is None:
+        return None
+    if len(pk) != _MLDSA_PK_BYTES or len(sig) != _MLDSA_SIG_BYTES or len(context) > _MLDSA_CONTEXT_MAX_BYTES:
+        return False
+    ffi, lib = loaded
+    ctx = bytes(context) if context else ffi.NULL
+    return lib.kcore_mldsa87_verify(bytes(pk), bytes(message), len(message), ctx, len(context), bytes(sig)) == 0

@@ -12,12 +12,16 @@
  *   echo '{"command":"keygen","args":["<seedHex>","1024"]}' | node noble-mlkem-bridge.js
  *   {"command":"encaps","args":["<publicKeyBase64>"]}
  *   {"command":"decaps","args":["<ciphertextBase64>","<secretKeyBase64>"]}
+ *   {"command":"mldsa-sign","args":["<seedHex>","<messageBase64>","<rndHex>","<contextBase64>"]}
+ *     -> {"signature":"<base64>"} (ML-DSA-87 under the key of the 32-byte seed, signing randomness
+ *     rndHex (64 zeros for the FIPS 204 deterministic variant), context '' for the empty context)
  * The same commands are accepted as arguments (node noble-mlkem-bridge.js encaps <publicKeyBase64>)
  * for manual use with public inputs only.
  */
 
 import { readFileSync } from 'node:fs';
 import { ml_kem768, ml_kem1024 } from '@noble/post-quantum/ml-kem.js';
+import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 
 /**
  * Convert hex string to Uint8Array
@@ -118,6 +122,29 @@ function decaps(ciphertextBase64, secretKeyBase64) {
 }
 
 /**
+ * ML-DSA-87 signature under the key derived from a 32-byte seed with the given signing randomness
+ */
+function mldsaSign(seedHex, messageBase64, rndHex, contextBase64) {
+  if (seedHex.length !== 64) {
+    throw new Error('ML-DSA seed must be exactly 64 hex characters (32 bytes)');
+  }
+  if (rndHex.length !== 64) {
+    throw new Error('ML-DSA rnd must be exactly 64 hex characters (32 bytes)');
+  }
+  const context = base64ToBytes(contextBase64);
+  if (context.length > 255) {
+    throw new Error('ML-DSA context must be at most 255 bytes');
+  }
+  const { secretKey } = ml_dsa87.keygen(hexToBytes(seedHex));
+  try {
+    const signature = ml_dsa87.sign(base64ToBytes(messageBase64), secretKey, { extraEntropy: hexToBytes(rndHex), context });
+    return { signature: bytesToBase64(signature) };
+  } finally {
+    secretKey.fill(0);
+  }
+}
+
+/**
  * The request: the command line when it names a command, otherwise one JSON object on stdin
  */
 function readRequest() {
@@ -160,6 +187,13 @@ function main() {
           throw new Error('decaps requires ciphertextBase64 and secretKeyBase64 arguments');
         }
         result = decaps(args[0], args[1]);
+        break;
+
+      case 'mldsa-sign':
+        if (args.length !== 4) {
+          throw new Error('mldsa-sign requires seedHex, messageBase64, rndHex and contextBase64 arguments');
+        }
+        result = mldsaSign(args[0], args[1], args[2], args[3]);
         break;
 
       default:

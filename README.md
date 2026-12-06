@@ -17,7 +17,7 @@ pip install knishioclient
 
 **Requirements:**
 - Python 3.11 or higher
-- Node.js 20.19 or higher on the `PATH` (required for ML-KEM quantum-resistant cryptography). The
+- Node.js 20.19 or higher on the `PATH` (required for ML-KEM and for deterministic ML-DSA signing). The
   wheel bundles the ML-KEM bridge and its pinned `@noble/post-quantum` modules, so a pip install
   needs no `npm` step.
 - The libsodium shared library, which libnacl loads when `knishioclient` is imported: Debian/Ubuntu
@@ -46,6 +46,22 @@ cd bin
 npm ci
 cd ..
 ```
+
+### ML-DSA-87 (FIPS 204), experimental
+
+`knishioclient.libraries.mldsa` provides ML-DSA-87: a public key from a 32-byte seed, hedged
+signing (`sign`, the default), the FIPS 204 deterministic variant (`sign_deterministic`, for
+reproducible signatures; FIPS 204 prefers hedged signing where side channels matter) and
+verification (`verify`), each with an optional context string of up to 255 bytes.
+`wallet.mldsa_public_key()` and `wallet.sign_mldsa(message)` use a key derived from the wallet.
+
+This is a library-level primitive. Molecules are still signed with WOTS+; nothing on the ledger
+uses ML-DSA, and the wallet key derivation may change before it does.
+
+Backend: libkcore 0.3.0+; otherwise `cryptography`, with `sign_deterministic` running in the
+Node.js helper (needs Node and `@noble/post-quantum`). Specification and test vectors:
+`docs/ML_DSA_SPECIFICATION.md` and `sdks/shared-test-results/mldsa-vectors.json` in the
+KnishIOClientSDK repository.
 
 ### Dependency security & reproducible installs
 

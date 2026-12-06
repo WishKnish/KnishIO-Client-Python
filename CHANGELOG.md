@@ -18,6 +18,22 @@ detail, the entry says so instead of guessing.
 
 ## [Unreleased]
 
+### Added
+
+- ML-DSA-87 (FIPS 204) signatures and wallet keys, as a library-level primitive (not a ledger
+  signature scheme): `knishioclient.libraries.mldsa` (`public_key_from_seed`, `sign` (hedged),
+  `sign_deterministic` (the FIPS 204 deterministic variant) and `verify`, each signing and
+  verifying call taking an optional `context` of at most 255 bytes (`CONTEXT_MAX_BYTES`; longer
+  contexts make signing raise `ValueError` and verify return False); pure ML-DSA; the private key
+  is the 32-byte seed), plus `Wallet.mldsa_public_key()` and `Wallet.sign_mldsa()` (experimental,
+  hedged, empty context). The wallet seed is `generate_secret("KnishIO-ML-DSA-87|" + key, 64)`
+  (`docs/ML_DSA_SPECIFICATION.md`). Runs on libkcore 0.3.0+ through cffi when the library exports
+  ML-DSA, otherwise on `cryptography` (OpenSSL 3.5+); without libkcore, `sign_deterministic` runs
+  through the Node helper (new `mldsa-sign` command, `@noble/post-quantum`). New
+  `bin/mldsa-cli.py` for the cross-SDK ML-DSA matrix. Checked against the shared
+  `tests/fixtures/mldsa-vectors.json` 1.1.0, including the context cases and the NIST ACVP
+  key-generation and verification samples.
+
 ## [1.8.2] — 2026-11-17
 
 ### Upgrade notes

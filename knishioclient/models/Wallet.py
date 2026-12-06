@@ -8,7 +8,7 @@ from json import dumps, loads
 from typing import List, Dict, Any
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from ..libraries import strings, crypto, kcore
+from ..libraries import strings, crypto, kcore, mldsa
 from ..exception import WalletCredentialException
 from .TokenUnit import TokenUnit
 
@@ -21,6 +21,9 @@ class Wallet(object):
     # parameter set it belongs to without any wire-format change.
     PUBKEY_BYTES = {1024: 1568, 768: 1184}
     CIPHERTEXT_BYTES = {1024: 1568, 768: 1088}
+    # SHAKE256 output is prefix-extendable: an untagged generate_secret(key, 64) would equal the
+    # first 32 bytes of the ML-KEM seed, so the ML-DSA seed is domain-separated.
+    ML_DSA_SEED_DOMAIN_TAG = 'KnishIO-ML-DSA-87|'
 
     def __init__(self,
                  secret: str = None,
@@ -119,6 +122,33 @@ class Wallet(object):
         if not self.key:
             return None
         return crypto.keypair_from_seed(self.key, param_num)
+
+    def _derive_mldsa_seed(self) -> bytearray | None:
+        """The 32-byte ML-DSA-87 seed derived from this wallet's key, or None without a key.
+        Derived on every call and never stored."""
+        if not self.key:
+            return None
+        return bytearray.fromhex(crypto.generate_secret(Wallet.ML_DSA_SEED_DOMAIN_TAG + self.key, 64))
+
+    def mldsa_public_key(self) -> str | None:
+        """This wallet's ML-DSA-87 public key (base64), or None when the wallet has no key."""
+        seed = self._derive_mldsa_seed()
+        if seed is None:
+            return None
+        try:
+            return base64.b64encode(mldsa.public_key_from_seed(seed)).decode('ascii')
+        finally:
+            seed[:] = bytes(len(seed))
+
+    def sign_mldsa(self, message: bytes) -> bytes:
+        """Signs ``message`` with this wallet's ML-DSA-87 key; returns the raw signature."""
+        seed = self._derive_mldsa_seed()
+        if seed is None:
+            raise ValueError('To sign with ML-DSA, the wallet must be initialized with a secret argument.')
+        try:
+            return mldsa.sign(seed, message)
+        finally:
+            seed[:] = bytes(len(seed))
 
     def other_mlkem_param_set(self) -> int:
         """The parameter set this wallet is NOT configured at."""
