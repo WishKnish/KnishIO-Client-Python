@@ -18,6 +18,8 @@ detail, the entry says so instead of guessing.
 
 ## [Unreleased]
 
+## [1.9.0] — 2026-12-08
+
 ### Added
 
 - ML-DSA-87 (FIPS 204) signatures and wallet keys, as a library-level primitive (not a ledger
@@ -28,11 +30,20 @@ detail, the entry says so instead of guessing.
   is the 32-byte seed), plus `Wallet.mldsa_public_key()` and `Wallet.sign_mldsa()` (experimental,
   hedged, empty context). The wallet seed is `generate_secret("KnishIO-ML-DSA-87|" + key, 64)`
   (`docs/ML_DSA_SPECIFICATION.md`). Runs on libkcore 0.3.0+ through cffi when the library exports
-  ML-DSA, otherwise on `cryptography` (OpenSSL 3.5+); without libkcore, `sign_deterministic` runs
-  through the Node helper (new `mldsa-sign` command, `@noble/post-quantum`). New
-  `bin/mldsa-cli.py` for the cross-SDK ML-DSA matrix. Checked against the shared
-  `tests/fixtures/mldsa-vectors.json` 1.1.0, including the context cases and the NIST ACVP
-  key-generation and verification samples.
+  ML-DSA (the platform wheels' bundled 0.5.0 does), otherwise on `cryptography` (OpenSSL 3.5+);
+  without libkcore, `sign_deterministic` runs through the Node helper (new `mldsa-sign` command,
+  `@noble/post-quantum`). New `bin/mldsa-cli.py` for the cross-SDK ML-DSA matrix. Checked against
+  the shared `tests/fixtures/mldsa-vectors.json` 1.1.0, including the context cases and the NIST
+  ACVP key-generation and verification samples.
+
+### Changed
+
+- Bundled Knish.IO Crypto Core 0.5.0 (was 0.2.1); ML-DSA-87 runs in the bundled library. Its
+  native libraries link OpenSSL 3.5.9 libcrypto statically (only `kcore_*` symbols are exported),
+  so the bundled library is 1.7 to 4.1 MB (was 0.12 to 0.38 MB). The platform wheels now also
+  carry the kcore package's `NOTICE`, `LICENSE-mlkem-native`, `LICENSE-mldsa-native` and
+  `LICENSE-openssl.txt` in `knishioclient/_kcore/` (`scripts/kcore-pins.json` lists them;
+  `scripts/fetch_kcore.py` checks each against the package's SHAKE256SUMS).
 
 ## [1.8.2] — 2026-11-17
 
@@ -797,7 +808,8 @@ published) fixed policy ContinuID signing (F-3) by signing the R-atom from the
 established source wallet. See the git tag history and the
 [PyPI release list](https://pypi.org/project/knishioclient/#history).
 
-[Unreleased]: https://github.com/WishKnish/KnishIO-Client-Python/compare/1.8.2...HEAD
+[Unreleased]: https://github.com/WishKnish/KnishIO-Client-Python/compare/1.9.0...HEAD
+[1.9.0]: https://github.com/WishKnish/KnishIO-Client-Python/releases/tag/1.9.0
 [1.8.2]: https://github.com/WishKnish/KnishIO-Client-Python/releases/tag/1.8.2
 [1.8.1]: https://github.com/WishKnish/KnishIO-Client-Python/releases/tag/1.8.1
 [1.8.0]: https://github.com/WishKnish/KnishIO-Client-Python/releases/tag/1.8.0

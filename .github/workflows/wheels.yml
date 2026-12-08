@@ -51,7 +51,7 @@ jobs:
           fi
 
       # The filename alone does not make a wheel platform-specific: check its WHEEL metadata and
-      # that exactly the expected library is inside (and none in the pure wheel).
+      # that exactly the expected library and kcore licence files are inside (none in the pure wheel).
       - name: Check wheel tags and contents
         env:
           TARGET: ${{ matrix.target }}
@@ -70,8 +70,10 @@ jobs:
           if target == 'pure':
               plat, want_pure, want_kcore = 'any', 'true', []
           else:
-              pin = json.load(open('scripts/kcore-pins.json'))['targets'][target]
-              plat, want_pure, want_kcore = pin['wheel_tag'], 'false', [f"knishioclient/_kcore/{pin['name']}"]
+              pins = json.load(open('scripts/kcore-pins.json'))
+              pin = pins['targets'][target]
+              plat, want_pure = pin['wheel_tag'], 'false'
+              want_kcore = sorted(f'knishioclient/_kcore/{n}' for n in [pin['name'], *pins['licenses']])
           want_tags = [f'py3-none-{t}' for t in plat.split('.')]
           errors = []
           if not wheel.endswith(f'-py3-none-{plat}.whl'):

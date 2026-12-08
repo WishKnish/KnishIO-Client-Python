@@ -17,7 +17,7 @@ from .storage import (
     create_default_secret_storage,
 )
 
-__version__ = '1.8.2'
+__version__ = '1.9.0'
 
 name = "knishioclient"
 

@@ -4,8 +4,9 @@
 usage: python scripts/fetch_kcore.py (--target <t> | --host) [--dest knishioclient/_kcore]
                                      [--pins scripts/kcore-pins.json]
 
-The release tarball must match its sha256 pin, and the library inside must match the package's
-own SHAKE256SUMS line. The library is written to <dest>/<name> (the only file there afterwards)
+The release tarball must match its sha256 pin, and the library and the package's notice and
+third-party licence files (the pins' "licenses") must each match the package's own SHAKE256SUMS
+line. They are written to <dest>/<name> and <dest>/<licence> (the only files there afterwards)
 next to <dest>/TARGET, which setup.py reads when building a platform wheel. Prints
 "FETCH_KCORE ok <target> <dest>/<name>", or "FETCH_KCORE FAIL <reason>" and exits non-zero.
 """
@@ -92,18 +93,21 @@ def main():
                 fail(f'{rel} missing from {cache.name}')
             return fh.read()
 
-        data = member(entry['member'])
+        wanted = {entry['member']: entry['name'], **{name: name for name in pins['licenses']}}
+        files = {rel: member(rel) for rel in wanted}
         sums = member('SHAKE256SUMS').decode('utf-8')
     listed = {path: digest for digest, path in (line.split('  ', 1) for line in sums.splitlines() if line)}
-    if listed.get(entry['member']) != hashlib.shake_256(data).hexdigest(32):
-        fail(f"shake256 {entry['member']}")
+    for rel, data in files.items():
+        if listed.get(rel) != hashlib.shake_256(data).hexdigest(32):
+            fail(f'shake256 {rel}')
 
     dest = Path(opts.dest)
     dest.mkdir(parents=True, exist_ok=True)
     for old in dest.iterdir():
         if old.is_file():
             old.unlink()
-    (dest / entry['name']).write_bytes(data)
+    for rel, data in files.items():
+        (dest / wanted[rel]).write_bytes(data)
     (dest / 'TARGET').write_text(target + '\n', 'utf-8')
     print(f"FETCH_KCORE ok {target} {dest / entry['name']}")
 

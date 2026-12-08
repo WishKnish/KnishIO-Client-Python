@@ -22,18 +22,21 @@ except IndexError:
 BRIDGE_SOURCE = pathlib.Path(__file__).parent / 'bin'
 BRIDGE_FILES = ('noble-mlkem-bridge.js', 'package.json', 'package-lock.json')
 
-# Platform wheels: KNISHIO_KCORE_TARGET=<target> bundles the libkcore that
-# `python scripts/fetch_kcore.py --target <target>` put in knishioclient/_kcore/, and tags the
-# wheel py3-none-<platform>. Unset, the build is the pure py3-none-any wheel (and the sdist),
-# which never carries a library and falls back to pure Python and the Node bridge.
+# Platform wheels: KNISHIO_KCORE_TARGET=<target> bundles the libkcore and the kcore package's
+# notice and third-party licence files that `python scripts/fetch_kcore.py --target <target>` put
+# in knishioclient/_kcore/, and tags the wheel py3-none-<platform>. Unset, the build is the pure
+# py3-none-any wheel (and the sdist), which never carries a library and falls back to pure Python
+# and the Node bridge.
 KCORE_TARGET = os.environ.get('KNISHIO_KCORE_TARGET', '')
 KCORE_SOURCE = pathlib.Path(__file__).parent / 'knishioclient' / '_kcore'
 KCORE_PIN = None
+KCORE_FILES = ()
 if KCORE_TARGET:
     pins = json.loads((pathlib.Path(__file__).parent / 'scripts' / 'kcore-pins.json').read_text('utf-8'))
     KCORE_PIN = pins['targets'].get(KCORE_TARGET)
     if KCORE_PIN is None:
         raise RuntimeError(f'unknown KNISHIO_KCORE_TARGET {KCORE_TARGET}')
+    KCORE_FILES = (KCORE_PIN['name'], *pins['licenses'])
 
 
 class BuildPyWithBridge(build_py):
@@ -65,11 +68,12 @@ class BuildPyWithBridge(build_py):
         shutil.copytree(noble, target / 'node_modules' / '@noble', dirs_exist_ok=True)
         if KCORE_PIN is not None:
             marker = KCORE_SOURCE / 'TARGET'
-            library = KCORE_SOURCE / KCORE_PIN['name']
-            if not marker.is_file() or marker.read_text('utf-8').strip() != KCORE_TARGET or not library.is_file():
+            if (not marker.is_file() or marker.read_text('utf-8').strip() != KCORE_TARGET
+                    or not all((KCORE_SOURCE / name).is_file() for name in KCORE_FILES)):
                 raise RuntimeError(f'run scripts/fetch_kcore.py --target {KCORE_TARGET} first')
             stale.mkdir(parents=True)
-            shutil.copy2(library, stale / KCORE_PIN['name'])
+            for name in KCORE_FILES:
+                shutil.copy2(KCORE_SOURCE / name, stale / name)
 
 
 class KcoreDistribution(Distribution):

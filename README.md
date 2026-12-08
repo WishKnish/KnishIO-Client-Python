@@ -58,8 +58,9 @@ verification (`verify`), each with an optional context string of up to 255 bytes
 This is a library-level primitive. Molecules are still signed with WOTS+; nothing on the ledger
 uses ML-DSA, and the wallet key derivation may change before it does.
 
-Backend: libkcore 0.3.0+; otherwise `cryptography`, with `sign_deterministic` running in the
-Node.js helper (needs Node and `@noble/post-quantum`). Specification and test vectors:
+Backend: libkcore 0.3.0+ (the platform wheels bundle Knish.IO Crypto Core 0.5.0); otherwise
+`cryptography`, with `sign_deterministic` running in the Node.js helper (needs Node and
+`@noble/post-quantum`). Specification and test vectors:
 `docs/ML_DSA_SPECIFICATION.md` and `sdks/shared-test-results/mldsa-vectors.json` in the
 KnishIOClientSDK repository.
 
