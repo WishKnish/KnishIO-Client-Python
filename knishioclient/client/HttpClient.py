@@ -2,6 +2,8 @@
 import re
 import os
 import json
+import base64
+import hashlib
 import aiohttp
 import asyncio
 import threading
@@ -91,7 +93,7 @@ class _Transport(object):
 
 
 class HttpClient(object):
-    def __init__(self, url: str, insecure_tls: bool = False):
+    def __init__(self, url: str, insecure_tls: bool = False, validator_key_fingerprint=None):
         self.__xAuthToken = None
         self.__url = url
         # TLS certificates are verified unless the caller opts out (a node with a self-signed
@@ -102,6 +104,10 @@ class HttpClient(object):
         self.__encrypt = False
         self.__wallet = None
         self.__pubkey = None
+        # Optional pin: the lowercase hex SHA-256 of the validator's raw ML-KEM public key (the
+        # validator's kem_fingerprint). When set, set_auth_data refuses any other key.
+        self.__validator_key_fingerprint = None
+        self.set_validator_key_fingerprint(validator_key_fingerprint)
         self.__transport = _Transport()
         # Closes the session and stops the loop's thread when the client is collected or the
         # interpreter exits.
@@ -119,9 +125,38 @@ class HttpClient(object):
     def get_auth_token(self):
         return self.__xAuthToken
 
+    def set_validator_key_fingerprint(self, fingerprint):
+        """Pins the validator's ML-KEM public key by its SHA-256 fingerprint (64 hex characters,
+        either case). None clears the pin."""
+        if fingerprint is None:
+            self.__validator_key_fingerprint = None
+            return
+        if not isinstance(fingerprint, str) or re.fullmatch(r'[0-9a-fA-F]{64}', fingerprint) is None:
+            raise CodeException('validatorKeyFingerprint must be 64 hex characters')
+        self.__validator_key_fingerprint = fingerprint.lower()
+
+    def get_validator_key_fingerprint(self):
+        return self.__validator_key_fingerprint
+
+    def __check_validator_key(self, pubkey):
+        """With a pin set, raises unless pubkey (standard base64, strictly decoded) hashes to it."""
+        if self.__validator_key_fingerprint is None:
+            return
+        if not pubkey:
+            raise CodeException('Validator sent no ML-KEM key; a fingerprint is pinned')
+        try:
+            fingerprint = hashlib.sha256(base64.b64decode(pubkey, validate=True)).hexdigest()
+        except (ValueError, TypeError):
+            fingerprint = None
+        if fingerprint != self.__validator_key_fingerprint:
+            raise CodeException('Validator ML-KEM key does not match the pinned fingerprint')
+
     def set_auth_data(self, auth_token, pubkey=None, wallet=None):
         """PQ-transport Phase E: plumb the auth token + the validator's ML-KEM pubkey + the AUTH
-        source wallet (the one that decrypts CipherHash responses) into the transport."""
+        source wallet (the one that decrypts CipherHash responses) into the transport. With a
+        validator key fingerprint pinned, a key that does not match it is refused before any of
+        the three is stored."""
+        self.__check_validator_key(pubkey)
         self.__xAuthToken = auth_token
         self.__pubkey = pubkey
         self.__wallet = wallet

@@ -18,6 +18,15 @@ detail, the entry says so instead of guessing.
 
 ## [Unreleased]
 
+### Added
+
+- Validator key pin: the `validator_key_fingerprint` argument of `KnishIOClient` and
+  `HttpClient`, and `HttpClient.set_validator_key_fingerprint()` (64 hex characters, the
+  lowercase hex SHA-256 of the validator's raw ML-KEM public key, as the validator computes its
+  `kem_fingerprint`). With a pin set, `set_auth_data` raises `CodeException` for a key that is
+  absent, not strict base64 or of another fingerprint, before the token, key or wallet is stored.
+  Without it, any key is accepted as before.
+
 ## [1.9.0] — 2026-12-08
 
 ### Added

@@ -29,6 +29,7 @@ if SDK_ROOT not in sys.path:
     sys.path.insert(0, SDK_ROOT)
 
 from knishioclient.client.HttpClient import HttpClient
+from knishioclient.client.KnishIOClient import KnishIOClient
 from knishioclient.exception import CodeException
 from knishioclient.models.Wallet import Wallet
 from knishioclient.models.Molecule import Molecule
@@ -136,6 +137,92 @@ class EncryptedTransportFailClosedTest(unittest.TestCase):
         self.assertIn("CipherHash", payload["query"])
         self.assertIsInstance(payload["variables"]["Hash"], str)
         self.assertNotIn("Balance", payload["variables"]["Hash"])
+
+
+# Standard base64 of 1,568 bytes of 0x01, and the SHA-256 of those raw bytes (the validator's
+# kem_fingerprint). WRONG_FINGERPRINT is the SHA-256 of 1,568 bytes of 0x02.
+PINNED_KEY = "AQEB" * 522 + "AQE="
+PINNED_FINGERPRINT = "2580b8f4d43523776340a2895a99bcb943f42f6aa46ff7d35692ac7b2113aa8a"
+WRONG_FINGERPRINT = "804da2290fddcb44d163679b0f6f64eeff2b1fc47d44778075fbd3b4c85f178e"
+MISMATCH = "Validator ML-KEM key does not match the pinned fingerprint"
+
+
+class ValidatorKeyPinTest(unittest.TestCase):
+    """With validator_key_fingerprint set, the client stores the validator's ML-KEM key from the
+    AccessToken response only when its SHA-256 equals the pin; any other key, or none, is refused."""
+
+    def test_a_matching_pin_stores_the_key(self):
+        client = HttpClient(URL, validator_key_fingerprint=PINNED_FINGERPRINT.upper())
+
+        client.set_auth_data("T", pubkey=PINNED_KEY)
+
+        self.assertEqual(PINNED_FINGERPRINT, client.get_validator_key_fingerprint())
+        self.assertEqual(PINNED_KEY, client._HttpClient__pubkey)
+        self.assertEqual("T", client.get_auth_token())
+
+    def test_b_a_mismatched_key_is_refused_and_not_stored(self):
+        client = HttpClient(URL, validator_key_fingerprint=WRONG_FINGERPRINT)
+
+        with self.assertRaises(CodeException) as ctx:
+            client.set_auth_data("T", pubkey=PINNED_KEY)
+
+        self.assertEqual(MISMATCH, str(ctx.exception.args[0]))
+        self.assertIsNone(client._HttpClient__pubkey)
+        self.assertIsNone(client.get_auth_token())
+
+    def test_b_a_key_that_is_not_strict_base64_is_a_mismatch(self):
+        client = HttpClient(URL, validator_key_fingerprint=PINNED_FINGERPRINT)
+
+        with self.assertRaises(CodeException) as ctx:
+            client.set_auth_data("T", pubkey=PINNED_KEY[:-4] + "AQ!=")
+
+        self.assertEqual(MISMATCH, str(ctx.exception.args[0]))
+        self.assertIsNone(client._HttpClient__pubkey)
+
+    def test_b_the_pin_passed_to_knishio_client_reaches_its_transport(self):
+        knishio = KnishIOClient(URL, validator_key_fingerprint=WRONG_FINGERPRINT)
+
+        with self.assertRaises(CodeException) as ctx:
+            knishio.client().set_auth_data("T", pubkey=PINNED_KEY)
+
+        self.assertEqual(MISMATCH, str(ctx.exception.args[0]))
+        self.assertIsNone(knishio.client()._HttpClient__pubkey)
+
+    def test_b_an_injected_client_gets_the_pin(self):
+        injected = HttpClient(URL)
+        KnishIOClient(client=injected, validator_key_fingerprint=WRONG_FINGERPRINT)
+
+        with self.assertRaises(CodeException):
+            injected.set_auth_data("T", pubkey=PINNED_KEY)
+
+        self.assertIsNone(injected._HttpClient__pubkey)
+
+    def test_c_no_pin_stores_any_key(self):
+        client = HttpClient(URL)
+
+        client.set_auth_data("T", pubkey=PINNED_KEY)
+
+        self.assertIsNone(client.get_validator_key_fingerprint())
+        self.assertEqual(PINNED_KEY, client._HttpClient__pubkey)
+
+    def test_d_a_pin_with_an_absent_key_is_refused(self):
+        client = HttpClient(URL, validator_key_fingerprint=PINNED_FINGERPRINT)
+
+        for absent in (None, ""):
+            with self.assertRaises(CodeException) as ctx:
+                client.set_auth_data("T", pubkey=absent)
+            self.assertEqual("Validator sent no ML-KEM key; a fingerprint is pinned", str(ctx.exception.args[0]))
+        self.assertIsNone(client.get_auth_token())
+
+    def test_e_a_63_character_fingerprint_is_refused_at_configuration(self):
+        message = "validatorKeyFingerprint must be 64 hex characters"
+        with self.assertRaises(CodeException) as ctx:
+            HttpClient(URL, validator_key_fingerprint=PINNED_FINGERPRINT[:63])
+        self.assertEqual(message, str(ctx.exception.args[0]))
+
+        with self.assertRaises(CodeException) as ctx:
+            KnishIOClient(URL, validator_key_fingerprint=PINNED_FINGERPRINT[:63])
+        self.assertEqual(message, str(ctx.exception.args[0]))
 
 
 class EncryptedProposeMoleculeTest(unittest.TestCase):

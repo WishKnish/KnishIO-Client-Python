@@ -79,7 +79,8 @@ class KnishIOClient(object):
         secret_storage=None,
         secretStorage=None,
         ots_version: int = 2,
-        insecure_tls: bool = False
+        insecure_tls: bool = False,
+        validator_key_fingerprint: str = None
     ):
         self.__client = None
         self.__cell_slug = None
@@ -96,7 +97,8 @@ class KnishIOClient(object):
         self.__secret_storage = None
 
         storage = secretStorage if secretStorage is not None else secret_storage
-        self.initialize(url, client, server_sdk_version, logging, mlkem_param_set, storage, ots_version, insecure_tls)
+        self.initialize(url, client, server_sdk_version, logging, mlkem_param_set, storage, ots_version, insecure_tls,
+                        validator_key_fingerprint)
 
     def initialize(
         self,
@@ -107,11 +109,18 @@ class KnishIOClient(object):
         mlkem_param_set: int = 1024,
         secret_storage=None,
         ots_version: int = 2,
-        insecure_tls: bool = False
+        insecure_tls: bool = False,
+        validator_key_fingerprint: str = None
     ):
         self.reset()
         self.__logging = logging
-        self.__client = client or (HttpClient(url, insecure_tls=insecure_tls) if url else None)
+        self.__client = client or (
+            HttpClient(url, insecure_tls=insecure_tls, validator_key_fingerprint=validator_key_fingerprint)
+            if url else None
+        )
+        # An injected client gets the pin too, so it is never silently dropped.
+        if client is not None and validator_key_fingerprint is not None:
+            client.set_validator_key_fingerprint(validator_key_fingerprint)
         self.__server_sdk_version = server_sdk_version
         self.__secret_storage = secret_storage
         # Route through the validating setter: assigning int(mlkem_param_set) raw silently
