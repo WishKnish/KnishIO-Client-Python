@@ -1,5 +1,5 @@
-cryptography>=50.0.2
+cryptography>=51.0.1
 libnacl>=2.1.0
-base58>=2.1.1
+base58>=2.2.0
 aiohttp>=3.14.5
 cffi>=2.1.1; platform_python_implementation != "PyPy"
