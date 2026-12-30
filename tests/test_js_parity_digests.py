@@ -269,12 +269,12 @@ class RequestTokensLikeJsTest(unittest.TestCase):
     """JS requestTokens: the token is looked up first; a stackable token gets a batch id and
     units set the amount and the tokenUnits meta."""
 
-    def _request(self, fungibility, *args, **kwargs):
+    def _request(self, fungibility, *args, signer=A, **kwargs):
         from knishioclient.client import KnishIOClient
         from knishioclient.mutation import MutationRequestTokens
         client = KnishIOClient('https://example.invalid')
         client.set_secret(SECRET)
-        molecule = _molecule(_wallet(SECRET, 'USER', A))
+        molecule = _molecule(_wallet(SECRET, 'USER', signer))
         mutation = MutationRequestTokens(client, molecule)
         with mock.patch.object(type(client), 'create_query', return_value=_token_query(fungibility)), \
                 mock.patch.object(type(client), 'create_molecule_mutation', return_value=mutation), \
@@ -304,7 +304,7 @@ class RequestTokensLikeJsTest(unittest.TestCase):
             self._request('stackable', 'STK', 5, units=['u1'])
 
     def test_fungible_request_has_no_batch_id(self):
-        molecule = self._request('fungible', 'TEST', 100)
+        molecule = self._request('fungible', 'TEST', 100, signer=Wallet.generate_position())
         (atom,) = [atom for atom in molecule.atoms if atom.isotope == 'T']
         self.assertIsNone(atom.batchId)
         self.assertEqual('100', atom.value)

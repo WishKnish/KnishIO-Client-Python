@@ -8,7 +8,7 @@ import binascii
 from datetime import datetime, timedelta, timezone
 from hashlib import shake_256 as shake
 from ..exception import *
-from ..libraries import strings, decimal, crypto
+from ..libraries import amount, strings, decimal, crypto
 from knishioclient import models
 from typing import Any, List
 
@@ -26,40 +26,54 @@ _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _UNSERVED_ATOM_VERSIONS = ('4', '3')
 
 
-def atom_value(value: Any) -> float:
+def atom_value(value: Any) -> int | float:
     """
-    An atom value as a finite number, the way JS ``Number(value)`` reads it: None and an empty or
-    blank string are 0, numbers are themselves, a decimal string is parsed. Anything else (letters,
-    NaN, Infinity, Python-only forms such as "1_0") raises TransferMalformedException.
+    An atom value as a finite number, the way JS ``Number(value)`` reads it, but exact: None and an
+    empty or blank string are 0, a whole number is an int within the signed 64-bit range the ledger
+    stores, a fraction is a float. Anything else (letters, NaN, Infinity, Python-only forms such as
+    "1_0", a whole number too large to be exact) raises TransferMalformedException.
 
     :param value: Any
-    :return: float
+    :return: int | float
     :raises TransferMalformedException:
     """
     if value is None:
-        return 0.0
-    if isinstance(value, bool):
-        return float(value)
-    if isinstance(value, (int, float)):
-        number = float(value)
-    elif isinstance(value, str):
+        return 0
+    if isinstance(value, int):
+        return amount.bounded(int(value), 'Check: atom value')
+    if isinstance(value, str):
         text = value.strip()
         if text == '':
-            return 0.0
+            return 0
         if not _DECIMAL.match(text):
             raise TransferMalformedException('Check: atom value %r is not a number' % value)
+        number = amount.whole(text, 'Check: atom value')
+        if number is not None:
+            return number
         number = float(text)
+    elif isinstance(value, float):
+        number = value
     else:
         raise TransferMalformedException('Check: atom value %r is not a number' % (value,))
     if not math.isfinite(number):
         raise TransferMalformedException('Check: atom value %r is not a finite number' % (value,))
-    return number
+    return amount.exact(number, 'Check: atom value') if number.is_integer() else number
 
 
-def verify(molecule: 'Molecule', sender: 'Wallet' = None) -> bool:
+def total_value(values: List) -> int | float:
+    """The sum of atom values: exact for whole numbers. A fraction next to a whole number a float
+    cannot hold has no exact sum, and is refused."""
+    if any(isinstance(value, float) for value in values) \
+            and any(abs(value) >= amount.FLOAT_EXACT_LIMIT for value in values):
+        raise TransferMalformedException('Check: atom values mix fractions with amounts too large to add exactly')
+    return sum(values)
+
+
+def verify(molecule: 'Molecule', sender: 'Wallet' = None, signed: bool = True) -> bool:
     """
     :param molecule: Molecule
     :param sender: Wallet default None
+    :param signed: bool default True - False checks everything but the signature
     :return: bool
     :raises BaseError:
     """
@@ -88,6 +102,8 @@ def verify(molecule: 'Molecule', sender: 'Wallet' = None) -> bool:
         # correctly for the tuple above, but any short name added later (e.g. 'ots' is
         # already safe, but 'i', 'v' or 'so' would not be) would silently be dispatched
         # with the wrong arity.
+        if fun == 'ots' and not signed:
+            continue
         if fun == 'isotope_v':
             globals()[fun](molecule, sender)
         else:
@@ -369,9 +385,7 @@ def isotope_b(molecule: 'Molecule') -> bool:
     # V+B balance conservation: sum of all V and B atom values must equal zero
     v_atoms = isotope_filter('V', molecule.atoms)
     if len(v_atoms) > 0:
-        total = 0
-        for atom in v_atoms + atoms:
-            total += atom_value(atom.value)
+        total = total_value([atom_value(atom.value) for atom in v_atoms + atoms])
         if not decimal.equal(total, 0):
             raise TransferUnbalancedException(
                 'Check::isotope_b() - V+B atom values do not balance to zero!'
@@ -418,9 +432,7 @@ def isotope_f(molecule: 'Molecule') -> bool:
     # V+F balance conservation: sum of all V and F atom values must equal zero
     v_atoms = isotope_filter('V', molecule.atoms)
     if len(v_atoms) > 0:
-        total = 0
-        for atom in v_atoms + atoms:
-            total += atom_value(atom.value)
+        total = total_value([atom_value(atom.value) for atom in v_atoms + atoms])
         if not decimal.equal(total, 0):
             raise TransferUnbalancedException(
                 'Check::isotope_f() - V+F atom values do not balance to zero!'
@@ -448,7 +460,7 @@ def isotope_v(molecule: 'Molecule', sender: 'Wallet' = None) -> bool:
 
     # Grabbing the first atom
     # Looping through each V-isotope atom
-    amount, value, first_atom = 0, 0, molecule.atoms[0]
+    values, first_atom = [], molecule.atoms[0]
 
     # B/F isotope molecules have V-atoms that don't sum to zero on their own (the B/F
     # atom absorbs the difference), so the plain V-conservation checks are skipped when
@@ -472,7 +484,7 @@ def isotope_v(molecule: 'Molecule', sender: 'Wallet' = None) -> bool:
         # without it the general sum check below is never reached and a two-atom transfer
         # that creates or destroys value is accepted.
         if not decimal.equal(
-            atom_value(first_atom.value) + atom_value(end_atom.value), 0
+            total_value([atom_value(first_atom.value), atom_value(end_atom.value)]), 0
         ):
             raise TransferUnbalancedException()
         return True
@@ -483,7 +495,6 @@ def isotope_v(molecule: 'Molecule', sender: 'Wallet' = None) -> bool:
         if 'V' != v_atom.isotope:
             continue
 
-        # Making sure we're in integer land
         value = atom_value(v_atom.value)
 
         # Making sure all V atoms of the same token
@@ -511,16 +522,18 @@ def isotope_v(molecule: 'Molecule', sender: 'Wallet' = None) -> bool:
                 raise TransferToSelfException()
 
         # Adding this Atom's value to the total sum
-        amount += value
+        values.append(value)
+
+    total = total_value(values)
 
     # V-only conservation: all V atoms must sum to zero (skipped for B/F cross-isotope,
     # where isotope_b()/isotope_f() own conservation over the combined set)
-    if not has_cross_isotope and not decimal.equal(amount, 0):
+    if not has_cross_isotope and not decimal.equal(total, 0):
         raise TransferUnbalancedException()
 
     # If we're provided with a senderWallet argument, we can perform additional checks
     if sender is not None:
-        remainder = strings.number(sender.balance) + atom_value(first_atom.value)
+        remainder = total_value([atom_value(sender.balance), atom_value(first_atom.value)])
 
         # Is there enough balance to send?
         try:
@@ -537,7 +550,7 @@ def isotope_v(molecule: 'Molecule', sender: 'Wallet' = None) -> bool:
         if not has_cross_isotope and not decimal.equal(remainder, 0):
             raise TransferRemainderException()
     # No senderWallet, but have a remainder?
-    elif not has_cross_isotope and not decimal.equal(amount, 0.0):
+    elif not has_cross_isotope and not decimal.equal(total, 0):
         raise TransferRemainderException()
 
     # Looks like we passed all the tests!

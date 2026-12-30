@@ -2,6 +2,7 @@
 
 from .models import *
 from .client import KnishIOClient
+from .exception import UnknownOutcomeException
 from .storage import (
     StorageBackend,
     MemoryStorageBackend,
@@ -27,6 +28,9 @@ __all__ = (
     'Wallet',
     'Molecule',
     'KnishIOClient',
+    'Outcome',
+    'RecoveryHandle',
+    'UnknownOutcomeException',
     'StorageBackend',
     'MemoryStorageBackend',
     'FileStorageBackend',

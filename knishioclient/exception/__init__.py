@@ -31,6 +31,8 @@ from .PolicyInvalidException import PolicyInvalidException
 from .StackableUnitAmountException import StackableUnitAmountException
 from .StackableUnitDecimalsException import StackableUnitDecimalsException
 from .SecretStorageException import SecretStorageException
+from .ReplyLostException import ReplyLostException
+from .UnknownOutcomeException import UnknownOutcomeException
 
 # Export public API
 __all__ = (
@@ -64,4 +66,6 @@ __all__ = (
     'StackableUnitAmountException',
     'StackableUnitDecimalsException',
     'SecretStorageException',
+    'ReplyLostException',
+    'UnknownOutcomeException',
 )

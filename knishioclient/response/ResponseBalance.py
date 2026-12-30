@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+from ..libraries import amount
 from ..models import Wallet, TokenUnit
 from .Response import Response
 
@@ -26,7 +27,7 @@ class ResponseBalance(Response):
             batch_id=wallet_data.get('batchId'),
             characters=wallet_data.get('characters'),
         )
-        wallet.balance = float(wallet_data.get('amount') or 0)
+        wallet.balance = amount.from_ledger(wallet_data.get('amount'))
         wallet.pubkey = wallet_data.get('pubkey')
         # Stackable (NFT) token units. The validator serves Wallet.tokenUnits (the Phase-1
         # genesis storage + resolver), so a stackable wallet's units round-trip here; a

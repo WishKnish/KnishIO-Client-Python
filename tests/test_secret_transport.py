@@ -183,6 +183,8 @@ class DecryptFailureTest(unittest.TestCase):
         reply = {'data': {'CipherHash': {'hash': json.dumps({'x': envelope})}}}
 
         class _Response:
+            status = 200
+
             async def json(self):
                 return reply
 

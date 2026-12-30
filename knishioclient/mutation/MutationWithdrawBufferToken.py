@@ -14,5 +14,4 @@ class MutationWithdrawBufferToken(MutationProposeMolecule):
         :param recipients: Dict of recipient_bundle: amount mappings
         """
         self.molecule().init_withdraw_buffer(recipients)
-        self.molecule().sign()
-        self.molecule().check()
+        self.molecule().sign_checked()

@@ -24,7 +24,7 @@ class Response(object):
 
         data_key = self.data_key()
         data = response['data']
-        if data_key not in data:
+        if not isinstance(data, dict) or data_key not in data:
             self.__errors = ['Invalid response']
             return
 

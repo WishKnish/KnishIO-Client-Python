@@ -337,9 +337,8 @@ class Wallet(object):
         # crashing on int(secret, 16). Hex secrets are unchanged.
         hex_digits = set('0123456789abcdefABCDEF')
         secret_hex = secret if (secret and all(c in hex_digits for c in secret)) else crypto.shake256(secret, 1024)
-        position_hex = position if (position and all(c in hex_digits for c in position)) else crypto.shake256(position, 256)
         # Adding the position to the secret (exact integers, as JS BigInt) produces the indexed key
-        indexed_key = f'{int(secret_hex, 16) + int(position_hex, 16):x}'
+        indexed_key = f'{int(secret_hex, 16) + crypto.position_number(position):x}'
         if ots_version == 2:
             # OTS v2: domain-separated stage 1, 8192-bit intermediate, 32768-bit (8192-hex) key
             stage1 = 'KnishIO-OTS-v2|' + indexed_key + '|' + (token or '')

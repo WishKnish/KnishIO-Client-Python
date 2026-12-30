@@ -13,6 +13,7 @@ from .WalletShadow import WalletShadow
 from .MoleculeStructure import MoleculeStructure
 from .Molecule import Molecule
 from .AuthToken import AuthToken
+from .RecoveryHandle import Outcome, RecoveryHandle
 
 # Export public API
 __all__ = (
@@ -30,6 +31,8 @@ __all__ = (
     'WalletShadow',
     'MoleculeStructure',
     'AuthToken',
+    'Outcome',
+    'RecoveryHandle',
     # Also export constants for backward compatibility
     'USE_META_CONTEXT',
     'DEFAULT_META_CONTEXT',

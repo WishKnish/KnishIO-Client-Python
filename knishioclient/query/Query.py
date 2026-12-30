@@ -30,11 +30,20 @@ class Query(object):
         return self.__response
 
     def execute(self, variables: dict = None, fields: dict = None):
-        self.__request = self.create_request(variables, fields)
-        response = self.client().send(self.__request)
-        self.__response = self.create_response_raw(response)
+        return self._receive(self.client().send(self._prepare(variables, fields)))
 
-        return self.response()
+    async def execute_async(self, variables: dict = None, fields: dict = None):
+        """As ``execute``, without blocking the caller's event loop."""
+        return self._receive(await self.client().send_async(self._prepare(variables, fields)))
+
+    def _prepare(self, variables: dict = None, fields: dict = None) -> dict:
+        self.__response = None
+        self.__request = self.create_request(variables, fields)
+        return self.__request
+
+    def _receive(self, reply: dict):
+        self.__response = self.create_response_raw(reply)
+        return self.__response
 
     def create_response_raw(self, response: dict):
         return self.create_response(response)

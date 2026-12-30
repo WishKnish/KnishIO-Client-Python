@@ -132,6 +132,42 @@ This document will explain both ways.
 
 4. Begin using `client` to trigger commands described below...
 
+### When the Reply to a Write Is Lost
+
+A write whose reply is lost raises `UnknownOutcomeException`. The ledger may have accepted it, so do not simply repeat it. Ask the validator instead:
+
+```python
+from knishioclient import UnknownOutcomeException
+
+try:
+    client.create_meta(meta_type='Pokemon', meta_id='Charizard', metadata={'type': 'fire'})
+except UnknownOutcomeException as error:
+    outcome = client.resolve_outcome(error.handle)
+    print(outcome.status)  # accepted, rejected, pending (ask again later) or unknown
+```
+
+`error.handle.to_json()` can be stored and read back with `RecoveryHandle.from_json()`, also after a restart. Protect it like a password. `client.resubmit(error.handle)` sends the identical signed molecule again; if you have no session, it signs in for that one molecule only, so log in again afterwards.
+
+A write can also fail after it was signed: the validator refuses it with an HTTP status (an expired session, rate limiting), or the node cannot be reached. The error then has a `handle`. The write was signed with a one-time key, so do not repeat the call: send the same molecule again once the cause is gone.
+
+```python
+try:
+    client.create_meta(meta_type='Pokemon', meta_id='Charizard', metadata={'type': 'fire'})
+except Exception as error:
+    handle = getattr(error, 'handle', None)
+    if handle is None:
+        raise  # nothing was signed: the call can be repeated
+    # later, when the node is reachable again:
+    client.resubmit(handle)
+    client.request_auth_token(secret)  # resubmit may have ended the session
+```
+
+A write the ledger rejects does not raise; `response.recovery_handle()` gives you its handle. Sending it again helps only if the reason was temporary: the validator was catching up, had stopped writing, or the cell was inactive.
+
+**What the SDK protects against.** Within one running process, no client signs two different molecules from the same position, also across threads, tasks and several clients of one identity. After a write that was refused, rejected or not sent, the next one reads the identity's position from the validator again. If that has not changed, it is refused before anything is signed, with an `UnknownOutcomeException` that carries the earlier molecule's `handle`.
+
+**What it does not.** Other processes, and your own after a restart, do not share this memory. Let only one process write for an identity, and store the handle of every write that is not decided (`handle.to_json()`): resolving or resubmitting a stored handle also reserves its position again. A molecule you sign yourself with `Molecule.sign()`, outside a client mutation, is known only once you submit it through a client.
+
 ### KnishIOClient Methods
 
 - Query metadata for a **Wallet Bundle**. Omit the `bundle_hash` parameter to query your own Wallet Bundle:
@@ -243,7 +279,7 @@ This document will explain both ways.
   response = client.transfer_token(
       wallet_object_or_bundle_hash='7bf38257401eb3b0f20cabf5e6cf3f14c76760386473b220d95fa1c38642b61d',  # Recipient's bundle hash
       token_slug='CRZY',  # Token slug
-      amount=100,
+      amount=100,  # A whole number
       units=[],  # Optional, for stackable tokens
       batch_id=None  # Optional, for stackable tokens
   )

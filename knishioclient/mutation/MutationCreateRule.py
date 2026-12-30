@@ -18,8 +18,7 @@ class MutationCreateRule(MutationProposeMolecule):
         :param policy: Policy dict (optional)
         """
         self.molecule().init_rule_creation(meta_type, meta_id, rule, policy or {})
-        self.molecule().sign()
-        self.molecule().check()
+        self.molecule().sign_checked()
     
     def create_response(self, response):
         """

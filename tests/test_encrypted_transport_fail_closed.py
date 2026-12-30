@@ -43,6 +43,8 @@ PROPOSE_QUERY = "mutation( $molecule: MoleculeInput! ) { ProposeMolecule( molecu
 
 
 class _FakeResponse(object):
+    status = 200
+
     async def json(self):
         return _FakeSession.reply
 
@@ -67,7 +69,7 @@ class _FakeSession(object):
     async def close(self):
         pass
 
-    def post(self, url, json=None, headers=None, ssl=None):
+    def post(self, url, json=None, headers=None, **kwargs):
         _FakeSession.sent.append(json)
         return _FakeResponse()
 

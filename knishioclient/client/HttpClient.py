@@ -8,9 +8,13 @@ import aiohttp
 import asyncio
 import threading
 import weakref
+from concurrent.futures import Future
+from ipaddress import ip_address
+from urllib.parse import urlsplit
 from ..models import Coder
-from ..exception import CodeException
+from ..exception import CodeException, InvalidResponseException, ReplyLostException
 from ..libraries.kcore import KcoreUnavailable
+from .concurrency import settle
 
 # PQ-transport Phase E: the canonical ML-KEM CipherHash transport query (matches the Rust
 # validator's CipherHash handler + the other SDKs).
@@ -37,6 +41,46 @@ def _parse_operation(query):
     return op_type, name
 
 
+def is_protected_url(url: str) -> bool:
+    """Whether nobody between this process and ``url`` can read a request: TLS, or a loopback host."""
+    parts = urlsplit(url or '')
+    if parts.scheme.lower() in ('https', 'wss'):
+        return True
+    host = parts.hostname or ''
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return host == 'localhost'
+
+
+# The validator refuses a request with one of these before it executes anything.
+_REFUSED_STATUSES = frozenset((400, 401, 403, 404, 413, 429))
+
+
+class _Exchange(object):
+    """One proposed molecule on its way. ``uncertain`` is True from the moment a connection is ready
+    to carry the request until the validator is known not to have executed it."""
+
+    __slots__ = ('uncertain',)
+
+    def __init__(self):
+        self.uncertain = False
+
+
+async def _connection_ready(session, context, params):
+    if context.trace_request_ctx is not None:
+        context.trace_request_ctx.uncertain = True
+
+
+async def _reply_errors(response) -> str:
+    """The GraphQL error messages of a refused request, for the exception text."""
+    try:
+        errors = (await response.json())['errors']
+        return ': ' + '; '.join(str(error['message']) for error in errors)
+    except Exception:
+        return ''
+
+
 class _Transport(object):
     """The client's own event loop, kept running by a background thread, and its one aiohttp session.
 
@@ -60,10 +104,37 @@ class _Transport(object):
         """Run a coroutine on the client's loop and block until it finishes."""
         return asyncio.run_coroutine_threadsafe(coro, self._running_loop()).result()
 
+    async def run_async(self, coro):
+        """Run a coroutine on the client's loop and await it from another loop. When the awaiting
+        task is cancelled, the request is torn down before the cancellation is raised."""
+        loop = self._running_loop()
+        finished = Future()
+        finished.set_running_or_notify_cancel()
+        tasks = []
+
+        def start():
+            task = loop.create_task(coro)
+            tasks.append(task)
+            task.add_done_callback(finish)
+
+        def finish(task):
+            error = asyncio.CancelledError() if task.cancelled() else task.exception()
+            if error is not None:
+                finished.set_exception(error)
+            else:
+                finished.set_result(task.result())
+
+        loop.call_soon_threadsafe(start)
+        return await settle(asyncio.wrap_future(finished),
+                            lambda: loop.call_soon_threadsafe(lambda: tasks[0].cancel()))
+
     def session(self):
         """The client's session; call from a coroutine running on the client's loop."""
         if self._session is None or self._session.closed:
-            self._session = aiohttp.ClientSession(json_serialize=Coder().encode)
+            trace = aiohttp.TraceConfig()
+            trace.on_connection_create_end.append(_connection_ready)
+            trace.on_connection_reuseconn.append(_connection_ready)
+            self._session = aiohttp.ClientSession(json_serialize=Coder().encode, trace_configs=[trace])
         return self._session
 
     def _running_loop(self):
@@ -161,6 +232,15 @@ class HttpClient(object):
         self.__pubkey = pubkey
         self.__wallet = wallet
 
+    def take_session(self) -> tuple:
+        """Removes and returns the session (token, validator key, wallet); see ``restore_session``."""
+        session = self.__xAuthToken, self.__pubkey, self.__wallet
+        self.restore_session((None, None, None))
+        return session
+
+    def restore_session(self, session: tuple):
+        self.__xAuthToken, self.__pubkey, self.__wallet = session
+
     def set_encryption(self, encrypt: bool):
         self.__encrypt = bool(encrypt)
 
@@ -191,19 +271,77 @@ class HttpClient(object):
         return True
 
     def send(self, request: dict, options: dict = None):
+        """
+        Sends one GraphQL request and returns the reply.
+
+        :raises ReplyLostException: a proposed molecule may have been delivered, but there is no
+            readable reply to it. Any other exception means it was not executed.
+        """
         # Callers may be plain synchronous code or already inside asyncio (e.g. the enhanced async
         # client API); either way the request runs on the client's own loop and the caller blocks
         # on the result.
-        return self.__transport.run(self.__send(request, options))
+        return self.__transport.run(self.__send(request, options, _Exchange()))
 
-    async def __send(self, request: dict, options: dict = None):
-        if options is None:
-            options = {}
-        options.update({
+    async def send_async(self, request: dict, options: dict = None):
+        """
+        As ``send``, without blocking the caller's event loop. Cancelling the caller closes the
+        request.
+
+        :raises ReplyLostException: also when the caller is cancelled after a molecule was dispatched
+        """
+        exchange = _Exchange()
+        try:
+            return await self.__transport.run_async(self.__send(request, options, exchange))
+        except asyncio.CancelledError as error:
+            if exchange.uncertain:
+                raise ReplyLostException('cancelled after the dispatch') from error
+            raise
+
+    def send_without_session(self, request: dict, url: str):
+        """Sends one plaintext request to ``url`` without this session's token or encryption."""
+        return self.__transport.run(self.__post(url, request, {}, None, True))
+
+    async def __send(self, request: dict, options: dict | None, exchange: _Exchange):
+        if _parse_operation(request.get('query')) != ('mutation', 'ProposeMolecule'):
+            return await self.__send_in_session(request, options, None)
+        try:
+            return await self.__send_in_session(request, options, exchange)
+        except Exception as error:
+            if exchange.uncertain:
+                raise ReplyLostException(f'no usable reply ({type(error).__name__}: {error})') from error
+            raise
+
+    async def __post(self, url: str, payload: dict, headers: dict, exchange: _Exchange | None,
+                     is_mutation: bool):
+        """One POST. A molecule's request carries its ``exchange``. Redirects are never followed: the
+        token, the recovery secret and the answer to a head read must not cross to another host."""
+        headers.update({
             'User-Agent': 'KnishIO/0.1',
             'Accept': 'application/json',
             'Content-Type': 'application/json',
         })
+        request_kwargs = {'json': payload, 'headers': headers, 'allow_redirects': False}
+        if self.__insecure_tls:
+            request_kwargs['ssl'] = False
+        if exchange is not None:
+            request_kwargs['trace_request_ctx'] = exchange
+        async with self.__transport.session().post(url, **request_kwargs) as response:
+            status = response.status
+            if 200 <= status < 300:
+                return await response.json()
+            if exchange is not None and status in _REFUSED_STATUSES:
+                exchange.uncertain = False
+            if is_mutation or 300 <= status < 400:
+                raise InvalidResponseException(f'HTTP {status}{await _reply_errors(response)}', status)
+            result = await response.json()
+        # GraphQL errors stay visible to the caller; anything else is not an answer
+        if isinstance(result, dict) and result.get('errors'):
+            return result
+        raise InvalidResponseException(f'HTTP {status} without GraphQL errors', status)
+
+    async def __send_in_session(self, request: dict, options: dict | None, exchange: _Exchange | None):
+        if options is None:
+            options = {}
         if self.get_auth_token() is not None:
             options.update({'X-Auth-Token': self.get_auth_token()})
 
@@ -228,11 +366,8 @@ class HttpClient(object):
                 'variables': {'Hash': self.__wallet.encrypt_string_ml(json.loads(Coder().encode(request)), self.__pubkey)},
             }
 
-        request_kwargs = {'json': payload, 'headers': options}
-        if self.__insecure_tls:
-            request_kwargs['ssl'] = False
-        async with self.__transport.session().post(self.get_url(), **request_kwargs) as response:
-            result = await response.json()
+        is_mutation = _parse_operation(request.get('query'))[0] == 'mutation'
+        result = await self.__post(self.get_url(), payload, options, exchange, is_mutation)
         if not encrypted:
             return result
 

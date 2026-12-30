@@ -32,7 +32,7 @@ from knishioclient.models.Wallet import Wallet
 from knishioclient.models.Molecule import Molecule
 from knishioclient.models.MoleculeStructure import MoleculeStructure
 from knishioclient.exception import TransferBalanceException
-from tests.stub_ledger import POINTER_POSITION, StubLedger, meta_dict, meta_keys, wallet_row
+from tests.stub_ledger import StubLedger, meta_dict, meta_keys, wallet_row
 
 
 # ---------------------------------------------------------------------------
@@ -638,7 +638,7 @@ class TestTokenReplenishVectors(unittest.TestCase):
 
                 c_atom = molecule.atoms[0]
                 self.assertEqual(c_atom.token, "USER")
-                self.assertEqual(c_atom.position, POINTER_POSITION)
+                self.assertEqual(c_atom.position, ledger.pointer.position)
                 self.assertEqual(c_atom.value, tv["expectedCValue"])
                 self.assertEqual(c_atom.metaType, tv["expectedMetaType"])
                 self.assertEqual(c_atom.metaId, tv["expectedMetaId"])

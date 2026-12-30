@@ -136,6 +136,12 @@ class StandardResponse(EnhancedResponse[T]):
     _raw_data: Any = None
     _operation: str = 'unknown'
     _duration: Optional[float] = None
+    _recovery_handle: Any = field(default=None, repr=False)
+    
+    def recovery_handle(self) -> Any:
+        """The RecoveryHandle of a signed molecule that was rejected, refused or not sent, for
+        ``KnishIOClient.resubmit()``; None otherwise"""
+        return self._recovery_handle
     
     def success(self) -> bool:
         return self._successful
@@ -284,7 +290,8 @@ class StandardResponse(EnhancedResponse[T]):
         error_message: str,
         operation: str = 'unknown',
         raw_data: Any = None,
-        duration: Optional[float] = None
+        duration: Optional[float] = None,
+        recovery_handle: Any = None
     ) -> StandardResponse[T]:
         """Factory method for error response"""
         return cls(
@@ -292,7 +299,8 @@ class StandardResponse(EnhancedResponse[T]):
             _error_message=error_message,
             _raw_data=raw_data,
             _operation=operation,
-            _duration=duration
+            _duration=duration,
+            _recovery_handle=recovery_handle
         )
     
     @classmethod

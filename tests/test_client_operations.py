@@ -35,6 +35,11 @@ def _query(text='query { Field @fields }'):
     return mock.Mock(query=text)
 
 
+def _accepted(request):
+    return {'data': {'ProposeMolecule': {
+        'status': 'accepted', 'molecularHash': request['variables']['molecule'].molecularHash, 'reason': None}}}
+
+
 class _Transport:
     """Answers every request with the reply for the first operation name found in its query."""
 
@@ -46,7 +51,7 @@ class _Transport:
         self.sent.append(request)
         for name, reply in self.replies.items():
             if name in request['query']:
-                return reply
+                return reply(request) if callable(reply) else reply
         raise AssertionError(f'unexpected request {request["query"]}')
 
 
@@ -56,17 +61,17 @@ class ClientOperationsTest(unittest.TestCase):
         client = KnishIOClient(URL)
         client.set_secret(SECRET)
         transport = _Transport(replies)
-        patcher = mock.patch.object(client.client(), 'send', side_effect=transport)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for method in ('send', 'send_async'):  # mock makes send_async awaitable
+            patcher = mock.patch.object(client.client(), method, side_effect=transport)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         return client, transport
 
     def test_url_returns_the_endpoint(self):
         self.assertEqual(URL, KnishIOClient(URL).url())
 
     def test_create_identifier_proposes_an_identifier_molecule(self):
-        accepted = {'data': {'ProposeMolecule': {'status': 'accepted', 'molecularHash': 'x', 'reason': None}}}
-        client, transport = self._client({'ContinuId': {'data': {'ContinuId': None}}, 'ProposeMolecule': accepted})
+        client, transport = self._client({'ContinuId': {'data': {'ContinuId': None}}, 'ProposeMolecule': _accepted})
         response = client.create_identifier('email', 'a@b.c', '1234')
         self.assertTrue(response.success())
         self.assertIsInstance(response.query, MutationCreateIdentifier)
@@ -91,8 +96,7 @@ class ClientOperationsTest(unittest.TestCase):
         self.assertEqual(10.0, result.payload().balance)
 
     def test_create_token_enhanced_proposes_the_token(self):
-        accepted = {'data': {'ProposeMolecule': {'status': 'accepted', 'molecularHash': 'x', 'reason': None}}}
-        client, transport = self._client({'ContinuId': {'data': {'ContinuId': None}}, 'ProposeMolecule': accepted})
+        client, transport = self._client({'ContinuId': {'data': {'ContinuId': None}}, 'ProposeMolecule': _accepted})
         result = asyncio.run(client.create_token_enhanced({'token': 'FOO', 'amount': 5}))
         self.assertTrue(result.success(), result.reason())
         molecule = transport.sent[-1]['variables']['molecule']

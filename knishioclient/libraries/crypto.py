@@ -179,6 +179,30 @@ def shake256(input_data: str, output_length: int) -> str:
     return sponge.hexdigest(output_length // 8)
 
 
+def position_number(position: str) -> int:
+    """
+    The number a one-time key is derived from: a hexadecimal position, in either case and with or
+    without leading zeros, or the SHAKE256 of any other text (as JS).
+
+    :param position: str
+    :return: int
+    """
+    is_hex = all(character in '0123456789abcdefABCDEF' for character in position)
+    return int(position if is_hex else shake256(position, 256), 16)
+
+
+def recovery_digest(molecular_hash: str, recovery_secret: str) -> str:
+    """
+    The commitment sent with a proposed molecule. Whoever holds the recovery secret can later ask the
+    validator what happened to that molecule.
+
+    :param molecular_hash: str
+    :param recovery_secret: str - 64 lowercase hex characters
+    :return: str - 64 lowercase hex characters
+    """
+    return shake256(f'knishio-recovery:v1:{molecular_hash}:{recovery_secret}', 256)
+
+
 def is_signable_hash(value) -> bool:
     """
     True when value is a molecular hash that can be signed or verified: exactly 64 characters of [0-9a-g].

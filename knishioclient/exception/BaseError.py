@@ -7,6 +7,10 @@ class BaseError(Exception):
     """
     _message: str
     _code: int
+    # When the client had signed a molecule before the error: its RecoveryHandle, for
+    # KnishIOClient.resubmit(). The molecule's one-time key is spent, so this process signs nothing
+    # else from its position.
+    handle: 'RecoveryHandle | None' = None
 
     def __init__(self, message: str = None, code: int = 1, *args) -> None:
         self._message = message

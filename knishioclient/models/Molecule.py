@@ -2,9 +2,12 @@
 
 import math
 import json
+from contextlib import nullcontext
+from types import SimpleNamespace
 from typing import List, Dict, Any, Union
 from json import JSONDecoder
-from ..libraries import strings, decimal, crypto
+from ..libraries import check, strings, crypto
+from ..libraries.amount import exact
 from ..exception import *
 from .base import Coder
 from .MoleculeStructure import MoleculeStructure
@@ -55,6 +58,8 @@ class Molecule(MoleculeStructure):
         self.continuIdPosition: str | None = continu_id_position
         self.minOtsVersion: int = Wallet.checked_ots_version(min_ots_version)
         self.parentHashes: List[str] = []
+        # Set by the client or mutation that takes the molecule: puts its signatures on the record
+        self.signingGuard = None
         self.version: str | None = str(version) if version is not None and str(version) in SUPPORTED_VERSIONS \
             else None
 
@@ -430,7 +435,7 @@ class Molecule(MoleculeStructure):
         the ContinuID I atom. Stackable / non-fungible replenishes carry the new units and their
         count is the value.
 
-        :param value: int | float | None - the amount (fungible); None or len(units) with units
+        :param value: int | None - the amount (fungible); None or len(units) with units
         :param token: str - the token slug
         :param recipient_wallet: Wallet - the credited wallet
         :param units: list - the new token units (triples, TokenUnit objects or ids)
@@ -438,13 +443,14 @@ class Molecule(MoleculeStructure):
         """
         units_data = Molecule.token_units_data(units)
         if units_data:
-            if value is not None and decimal.cmp(float(value), float(len(units_data))) != 0:
+            if value is not None and exact(value) != len(units_data):
                 raise StackableUnitAmountException(
                     'Replenish amount must be omitted or equal the number of token units'
                 )
             value = len(units_data)
-        if value is None or decimal.cmp(float(value), 0.0) <= 0:
+        if value is None or exact(value) <= 0:
             raise NegativeMeaningException('Amount to replenish must be positive')
+        value = exact(value)
 
         self.molecularHash = None
 
@@ -510,9 +516,9 @@ class Molecule(MoleculeStructure):
         if new_token_unit.id in source_by_id:
             raise TransferBalanceException('Token fusion unit id already exists in the source wallet')
 
-        balance = float(self.sourceWallet.balance)
+        balance = exact(self.sourceWallet.balance)
         fused_count = len(fused_token_unit_ids)
-        if decimal.cmp(balance, float(fused_count)) < 0:
+        if balance < fused_count:
             raise BalanceInsufficientException()
 
         fused_units = [source_by_id[unit_id] for unit_id in fused_token_unit_ids]
@@ -604,10 +610,11 @@ class Molecule(MoleculeStructure):
 
     def burning_tokens(self, value, wallet_bundle=None):
         # wallet_bundle is vestigial (JS parity): the burn always targets the all-zeros bundle.
-        if value < 0.0:
+        value, balance = exact(value), exact(self.sourceWallet.balance)
+        if value < 0:
             raise NegativeMeaningException('It is impossible to use a negative value for the number of tokens')
 
-        if decimal.cmp(0.0, float(self.sourceWallet.balance) - value) > 0:
+        if value > balance:
             raise BalanceInsufficientException()
 
         self.molecularHash = None
@@ -632,7 +639,7 @@ class Molecule(MoleculeStructure):
                 self.sourceWallet.address,
                 'V',
                 self.sourceWallet.token,
-                -float(self.sourceWallet.balance),
+                -balance,
                 self.sourceWallet.batchId,
                 None,
                 None,
@@ -649,7 +656,7 @@ class Molecule(MoleculeStructure):
                 burn_wallet.address,
                 'V',
                 self.sourceWallet.token,
-                float(value),
+                value,
                 burn_wallet.batchId,
                 'walletBundle',
                 burn_wallet.bundle,
@@ -666,7 +673,7 @@ class Molecule(MoleculeStructure):
                 self.remainderWallet.address,
                 'V',
                 self.sourceWallet.token,
-                float(self.sourceWallet.balance) - value,
+                balance - value,
                 self.remainderWallet.batchId,
                 'walletBundle',
                 self.remainderWallet.bundle,
@@ -680,17 +687,18 @@ class Molecule(MoleculeStructure):
 
         return self
 
-    def init_value(self, recipient: Wallet, value: int | float) -> 'Molecule':
+    def init_value(self, recipient: Wallet, value: int) -> 'Molecule':
         """
         Initialize a V-type molecule to transfer value from one wallet to another, with a third,
         regenerated wallet receiving the remainder
 
         :param recipient: Wallet
-        :param value: int | float
+        :param value: int - whole tokens; see libraries.amount.exact for what is accepted
         :return: self
         """
 
-        if decimal.cmp(float(value), float(self.sourceWallet.balance)) > 0:
+        value, balance = exact(value), exact(self.sourceWallet.balance)
+        if value > balance:
             raise BalanceInsufficientException()
 
         self.molecularHash = None
@@ -701,7 +709,7 @@ class Molecule(MoleculeStructure):
                 self.sourceWallet.address,
                 'V',
                 self.sourceWallet.token,
-                -float(self.sourceWallet.balance),  # Debit full balance, not just transfer amount
+                -balance,  # Debit full balance, not just transfer amount
                 self.sourceWallet.batchId,
                 None,
                 None,
@@ -733,7 +741,7 @@ class Molecule(MoleculeStructure):
                 self.remainderWallet.address,
                 'V',
                 self.sourceWallet.token,
-                float(self.sourceWallet.balance) - value,  # Correct remainder calculation
+                balance - value,
                 self.remainderWallet.batchId,
                 'walletBundle',
                 self.remainderWallet.bundle,
@@ -755,13 +763,14 @@ class Molecule(MoleculeStructure):
         transaction). recipient_wallets is parallel to amounts.
 
         :param recipient_wallets: list[Wallet]
-        :param amounts: list[int | float]
+        :param amounts: list[int]
         :return: self
         """
 
-        total = sum(float(amount) for amount in amounts)
+        amounts, balance = [exact(amount) for amount in amounts], exact(self.sourceWallet.balance)
+        total = sum(amounts)
 
-        if decimal.cmp(total, float(self.sourceWallet.balance)) > 0:
+        if total > balance:
             raise BalanceInsufficientException()
 
         self.molecularHash = None
@@ -773,7 +782,7 @@ class Molecule(MoleculeStructure):
                 self.sourceWallet.address,
                 'V',
                 self.sourceWallet.token,
-                -float(self.sourceWallet.balance),
+                -balance,
                 self.sourceWallet.batchId,
                 None,
                 None,
@@ -808,7 +817,7 @@ class Molecule(MoleculeStructure):
                 self.remainderWallet.address,
                 'V',
                 self.sourceWallet.token,
-                float(self.sourceWallet.balance) - total,
+                balance - total,
                 self.remainderWallet.batchId,
                 'walletBundle',
                 self.remainderWallet.bundle,
@@ -892,17 +901,19 @@ class Molecule(MoleculeStructure):
 
         return self
 
-    def init_token_creation(self, recipient: Wallet, amount: int | float,
+    def init_token_creation(self, recipient: Wallet, amount: int,
                             token_meta: List | Dict) -> 'Molecule':
         """
         Initialize a C-type molecule to issue a new type of token
 
         :param recipient: Wallet
-        :param amount: int | float
+        :param amount: int
         :param token_meta: List | Dict
         :return: self
         """
         self.molecularHash = None
+        if amount is not None:
+            amount = exact(amount)
 
         # Mirror the JS reference `new AtomMeta(meta).setMetaWallet(recipientWallet)`: the C-atom
         # carries the token meta as given (a list keeps its order and any repeated key) followed by
@@ -1061,13 +1072,15 @@ class Molecule(MoleculeStructure):
         ``token`` and ``amount`` (the amount as JS ``String()`` writes it), then ContinuID.
 
         :param token: str - the token slug
-        :param requested_amount: int | float
+        :param requested_amount: int
         :param meta_type: str
         :param meta_id: str
         :param meta: dict | list - additional metadata
         :param batch_id: str | None
         :return: self
         """
+        if requested_amount is not None:
+            requested_amount = exact(requested_amount)
         # JS assigns meta.token / meta.amount on the meta object (an existing key keeps its place)
         additions = {'token': token, 'amount': strings.js_string(requested_amount)}
         if isinstance(meta, list):
@@ -1119,7 +1132,7 @@ class Molecule(MoleculeStructure):
 
         return self
     
-    def init_deposit_buffer(self, amount: float, trade_rates=None) -> 'Molecule':
+    def init_deposit_buffer(self, amount: int, trade_rates=None) -> 'Molecule':
         """
         Initialize molecule for depositing tokens to buffer (JS ``initDepositBuffer``): source V
         (-balance), buffer B (+amount) bound to the source bundle, remainder V (+change). Every
@@ -1129,7 +1142,8 @@ class Molecule(MoleculeStructure):
         :param trade_rates: Trade rates for the buffer wallet (optional)
         :return: self
         """
-        if self.sourceWallet.balance - amount < 0:
+        amount, balance = exact(amount), exact(self.sourceWallet.balance)
+        if amount > balance:
             raise BalanceInsufficientException()
 
         buffer_wallet = Wallet.create(
@@ -1147,7 +1161,7 @@ class Molecule(MoleculeStructure):
         self.add_atom(Atom.create(
             isotope='V',
             wallet=self.sourceWallet,
-            value=-self.sourceWallet.balance
+            value=-balance
         ))
 
         self.add_atom(Atom.create(
@@ -1161,7 +1175,7 @@ class Molecule(MoleculeStructure):
         self.add_atom(Atom.create(
             isotope='V',
             wallet=self.remainderWallet,
-            value=self.sourceWallet.balance - amount,
+            value=balance - amount,
             meta_type='walletBundle',
             meta_id=self.sourceWallet.bundle
         ))
@@ -1179,9 +1193,10 @@ class Molecule(MoleculeStructure):
         :param recipients: Dict of recipient_bundle: amount mappings
         :return: self
         """
-        amount = sum(recipients.values()) if recipients else 0
+        recipients = {bundle: exact(amount) for bundle, amount in (recipients or {}).items()}
+        amount, balance = sum(recipients.values()), exact(self.sourceWallet.balance)
 
-        if decimal.cmp(float(self.sourceWallet.balance), float(amount)) < 0:
+        if amount > balance:
             raise BalanceInsufficientException()
 
         self.molecularHash = None
@@ -1192,7 +1207,7 @@ class Molecule(MoleculeStructure):
                 self.sourceWallet.address,
                 'B',
                 self.sourceWallet.token,
-                -float(self.sourceWallet.balance),
+                -balance,
                 self.sourceWallet.batchId,
                 'walletBundle',
                 self.sourceWallet.bundle,
@@ -1202,7 +1217,7 @@ class Molecule(MoleculeStructure):
             )
         )
 
-        for recipient_bundle, recipient_amount in (recipients or {}).items():
+        for recipient_bundle, recipient_amount in recipients.items():
             self.add_atom(
                 Atom(
                     None,
@@ -1225,7 +1240,7 @@ class Molecule(MoleculeStructure):
                 self.remainderWallet.address,
                 'B',
                 self.sourceWallet.token,
-                float(self.sourceWallet.balance) - amount,
+                balance - amount,
                 self.remainderWallet.batchId,
                 'walletBundle',
                 self.remainderWallet.bundle,
@@ -1298,28 +1313,54 @@ class Molecule(MoleculeStructure):
         if not crypto.is_signable_hash(self.molecularHash):
             raise SignatureMalformedException()
         first_atom = self.atoms[0]
-        key = Wallet.generate_key(
-            secret=self.secret(),
-            token=first_atom.token,
-            position=first_atom.position,
-            ots_version=self.signing_ots_version()
-        )
+        guard = getattr(self, 'signingGuard', None)
+        with guard.signing(self) if guard is not None else nullcontext(SimpleNamespace()) as progress:
+            key = Wallet.generate_key(
+                secret=self.secret(),
+                token=first_atom.token,
+                position=first_atom.position,
+                ots_version=self.signing_ots_version()
+            )
+            progress.started = True
+            signature_fragments = self.signature_fragments(key)
+            progress.made = True
 
-        signature_fragments = self.signature_fragments(key)
+            # Compressing the OTS
+            if compressed:
+                signature_fragments = strings.hex_to_base64(signature_fragments)
 
-        # Compressing the OTS
-        if compressed:
-            signature_fragments = strings.hex_to_base64(signature_fragments)
+            last_position = None
 
-        last_position = None
-
-        for chunk_count, signature in enumerate(strings.chunk_substr(signature_fragments, math.ceil(
-                len(signature_fragments) / len(self.atoms)))):
-            atom = self.atoms[chunk_count]
-            atom.otsFragment = signature
-            last_position = atom.position
+            for chunk_count, signature in enumerate(strings.chunk_substr(signature_fragments, math.ceil(
+                    len(signature_fragments) / len(self.atoms)))):
+                atom = self.atoms[chunk_count]
+                atom.otsFragment = signature
+                last_position = atom.position
+            progress.complete = True
 
         return last_position
+
+    def sign_checked(self, sender_wallet: Wallet = None) -> None:
+        """
+        Signs the molecule and verifies it. Everything but the signature is checked first: signing
+        spends the source wallet's one-time key, so a molecule the ledger would refuse is not signed.
+
+        :param sender_wallet: Wallet - see check()
+        :raise BaseError: the molecule is not valid
+        """
+        self.molecularHash = Atom.hash_atoms(self.atoms)
+        check.verify(self, sender_wallet, signed=False)
+        self.sign()
+        self.check(sender_wallet)
+
+    def check(self, sender_wallet: Wallet = None) -> bool:
+        try:
+            return super(Molecule, self).check(sender_wallet)
+        except Exception as error:
+            guard = getattr(self, 'signingGuard', None)
+            if guard is not None:
+                guard.attach_handle(error, self)
+            raise
 
     def generate_index(self) -> int:
         """
@@ -1338,7 +1379,7 @@ class Molecule(MoleculeStructure):
         except IndexError:
             return 0
     
-    def burn_token(self, amount: float, wallet_bundle=None):
+    def burn_token(self, amount: int, wallet_bundle=None):
         """
         Wrapper method for burning_tokens to match JavaScript naming convention
         

@@ -26,6 +26,80 @@ detail, the entry says so instead of guessing.
   `kem_fingerprint`). With a pin set, `set_auth_data` raises `CodeException` for a key that is
   absent, not strict base64 or of another fingerprint, before the token, key or wallet is stored.
   Without it, any key is accepted as before.
+- `UnknownOutcomeException`: raised by every write, including logins, when the molecule may have
+  reached the validator but the reply does not say what became of it (connection lost, timeout,
+  HTTP 408 or 5xx, an unreadable reply, GraphQL errors without a result, a reply about another
+  molecule, or a molecule the validator already holds). It is not a rejection. It carries
+  `molecularHash` and `handle`, a `RecoveryHandle` that can be stored (`to_json()` /
+  `from_json()`); keep it where you keep secrets.
+- `KnishIOClient.resolve_outcome(handle)` asks the validator and returns an `Outcome` with
+  `status` `accepted`, `rejected`, `pending` or `unknown`, and the `reason` when there is one. It
+  never logs in, signs or sends a molecule, and needs no session on validators that support
+  recovery. `KnishIOClient.resubmit(handle)` sends the identical signed molecule once more. When
+  the session has expired, or in a new process, it first signs in from a new AUTH wallet, sends the
+  molecule, and drops that session, so log in again afterwards. When that sign-in fails, the molecule
+  is not sent; when an earlier login is still unresolved, `resubmit` asks you to resolve it first.
+- Every proposed molecule carries a recovery commitment in the request's GraphQL `extensions`.
+  Older validators ignore it. Signed bytes and hashes are unchanged.
+- `Query.execute_async()` and `HttpClient.send_async()`.
+- `cell_slug` argument of `request_profile_auth_token`.
+
+### Changed
+
+- A write is signed only from a ContinuID head the validator confirmed. Only an explicit null means
+  a new identity; a failed request, GraphQL errors, a missing field or an unusable wallet raises
+  (`InvalidResponseException`, or `WalletCredentialException` for a wallet your secret does not
+  derive), and nothing is signed or sent. This includes the login: a returning user whose pointer
+  is unusable is no longer signed in from a fresh AUTH wallet. The one fallback after a login the
+  validator rejected stays. `ResponseContinuId.payload()` raises instead of returning None for a
+  failed query.
+- A position is a one-time key. Once this process has signed a molecule through a client, no client in
+  the process signs a different one from the same position, whether the first was accepted, rejected,
+  refused with an HTTP status, never sent, or its outcome is unknown. Two threads, tasks or clients that
+  start from the same position cannot both sign. Upper and lower case and leading zeros make no
+  difference: they are the same position. Molecules you build yourself are covered when a client
+  mutation signs them. Other processes, and this one after a restart, do not know about it: store the
+  handle of a molecule that is not decided yet.
+- After such a molecule the next write signs at the identity's new head. While the validator still reports
+  the old position, the write is refused before anything is signed: with an `UnknownOutcomeException` that
+  carries the earlier molecule's `handle` and says what happened to it, or with an
+  `InvalidResponseException` when that molecule is already decided.
+- A rejected write returns its handle from `response.recovery_handle()`. Send it again with `resubmit()` if
+  the reason was temporary (the validator was catching up, had stopped writing, or the cell was inactive).
+- An error raised after a molecule was signed carries its `handle`, also when nothing was sent (the
+  node is unreachable, the request cannot be encrypted, an enhanced write is cancelled). When the node
+  is back, `resubmit(error.handle)` sends that molecule; calling the method again does not sign a new
+  one. A failure before signing, such as an unreachable node while the client reads the identity's
+  head, reserves nothing: just repeat the call.
+- A molecule that fails the local checks is no longer signed, so its position stays usable.
+- A molecule is sent once, and no request follows a redirect: a redirected query, login or recovery
+  raises, a redirected molecule has an unknown outcome.
+- A write or login answered with HTTP 400, 401, 403, 404, 413 or 429 raises
+  `InvalidResponseException` with the validator's message. Its `code` is the HTTP status and, for a
+  signed molecule, its `handle` is what `resubmit()` needs: sending the identical molecule again is
+  the way forward, not repeating the call. The enhanced methods return a failure; its
+  `recovery_handle()` is that handle.
+- Any request answered with an HTTP error status and no GraphQL errors raises
+  `InvalidResponseException`.
+- Token amounts are whole numbers from -2^63 to 2^63 - 1. Transfers, burns, buffer deposits and
+  withdrawals, token creation, requests and replenishing refuse fractions, floats of 2^53 or more,
+  exponents and anything else that is not exactly a whole number, with
+  `TransferMalformedException`, before anything is signed. `Wallet.balance` of a wallet read from
+  the ledger is an `int`.
+- `request_auth_token`, `request_guest_auth_token`: omitting `cell_slug` keeps the current cell and
+  `None` now clears it. Logging in to another cell ends the current session first.
+- `create_meta_enhanced`, `create_token_enhanced` and `query_balance_enhanced` no longer block the
+  event loop. Concurrent enhanced writes of one client are sent one after the other; a blocking
+  write from the same identity during one raises `CodeException`. Cancelled before the molecule is
+  sent, they send nothing; cancelled after it, they raise `UnknownOutcomeException`.
+
+### Fixed
+
+- Balances above 2^53 lost units: a transfer of 1 from 9007199254740993 debited 9007199254740992.
+  Local verification adds amounts exactly, so an imbalance of one unit is found at any size.
+- After a molecule you built yourself was sent through the client, the next write signed from the
+  position that molecule had already used. It now reads the head again.
+- A profile login ignored `cell_slug`, and `create_enhanced` ignored `ClientConfig.cell_slug`.
 
 ## [1.9.0] — 2026-12-08
 

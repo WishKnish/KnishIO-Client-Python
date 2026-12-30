@@ -12,5 +12,4 @@ class MutationClaimShadowWallet(MutationProposeMolecule):
                                ots_version=ots_version)
 
         self.molecule().init_shadow_wallet_claim(wallet)
-        self.molecule().sign()
-        self.molecule().check()
+        self.molecule().sign_checked()

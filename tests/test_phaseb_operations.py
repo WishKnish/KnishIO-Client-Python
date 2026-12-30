@@ -8,7 +8,7 @@ import json
 import unittest
 from unittest import mock
 
-from tests.stub_ledger import POINTER_POSITION, StubLedger, meta_dict, meta_keys, wallet_row
+from tests.stub_ledger import StubLedger, meta_dict, meta_keys, wallet_row
 
 from knishioclient.exception import (
     AtomsMissingException,
@@ -33,7 +33,7 @@ class ReplenishTest(unittest.TestCase):
         ledger.client().replenish_token(self.TOKEN, units=[["R1", "R1", {}]])
 
         c_atom = ledger.proposals[0].atoms[0]
-        self.assertEqual((c_atom.token, c_atom.position), ("USER", POINTER_POSITION))
+        self.assertEqual((c_atom.token, c_atom.position), ("USER", ledger.pointer.position))
         self.assertEqual(meta_keys(c_atom), ["action", "address", "position", "pubkey", "batchId", "tokenUnits"])
         metas = meta_dict(c_atom)
         self.assertEqual(

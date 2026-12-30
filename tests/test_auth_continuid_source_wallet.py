@@ -34,21 +34,26 @@ if SDK_ROOT not in sys.path:
     sys.path.insert(0, SDK_ROOT)
 
 from knishioclient.client.KnishIOClient import KnishIOClient
-from knishioclient.exception import AuthorizationRejectedException, InvalidResponseException
+from knishioclient.exception import AuthorizationRejectedException, InvalidResponseException, WalletCredentialException
 from knishioclient.libraries import crypto
 from knishioclient.models import AuthToken, Wallet
 
 SECRET = "a1b2c3d4e5f6" * 8
 URL = "https://test.local/graphql"
-POINTER_POSITION = "c0ffee" + "0" * 58
+POINTER_POSITION = NEXT_POSITION = None  # new ones for every test: a client signs only once at a position
 
 
-def continu_id_wallet(bundle, token="USER", position=POINTER_POSITION, address="a" * 64):
+def new_positions():
+    global POINTER_POSITION, NEXT_POSITION
+    POINTER_POSITION, NEXT_POSITION = Wallet.generate_position(), Wallet.generate_position()
+
+
+def continu_id_wallet(bundle, token="USER", position=None, address="a" * 64):
     return {
         "address": address,
         "bundleHash": bundle,
         "tokenSlug": token,
-        "position": position,
+        "position": POINTER_POSITION if position is None else position,
         "batchId": None,
         "characters": "BASE64",
         "pubkey": None,
@@ -57,9 +62,9 @@ def continu_id_wallet(bundle, token="USER", position=POINTER_POSITION, address="
     }
 
 
-def propose_response(status):
+def propose_response(status, request):
     return {"data": {"ProposeMolecule": {
-        "molecularHash": "0" * 64,
+        "molecularHash": request["variables"]["molecule"].molecularHash,
         "status": status,
         "reason": None if status == "accepted" else "forged signature",
         "payload": json.dumps({"token": "offline-auth-token", "key": None}) if status == "accepted" else None,
@@ -83,12 +88,13 @@ class StubTransport:
             return {"data": {"ContinuId": self.continu_id}}
         if "ProposeMolecule" in query:
             self.proposals.append(request["variables"]["molecule"])
-            return propose_response(self.statuses.pop(0))
+            return propose_response(self.statuses.pop(0), request)
         raise AssertionError("unexpected request: %s" % query)
 
 
 class AuthContinuIdSourceWalletTest(unittest.TestCase):
     def setUp(self):
+        new_positions()
         self.client = KnishIOClient(URL)
         self.client.set_cell_slug("public")
         self.bundle = crypto.generate_bundle_hash(SECRET)
@@ -98,15 +104,12 @@ class AuthContinuIdSourceWalletTest(unittest.TestCase):
         query = request["query"]
         self.sent.append(query)
         if "ContinuId" in query:
-            # The login pointer query (token USER) keeps the underivable address, so the login
-            # signs from a fresh AUTH wallet; the head the next molecule signs from is this
-            # secret's USER wallet at the pointer position.
-            if request.get("variables", {}).get("token") == "USER":
-                return {"data": {"ContinuId": continu_id_wallet(self.bundle)}}
-            head = Wallet(secret=SECRET, token="USER", position=POINTER_POSITION)
-            return {"data": {"ContinuId": continu_id_wallet(self.bundle, address=head.address)}}
+            # The accepted login spent the pointer's key, so the validator reports another head
+            position = NEXT_POSITION if any("ProposeMolecule" in sent for sent in self.sent) else POINTER_POSITION
+            head = Wallet(secret=SECRET, token="USER", position=position)
+            return {"data": {"ContinuId": continu_id_wallet(self.bundle, position=position, address=head.address)}}
         if "ProposeMolecule" in query:
-            return propose_response("accepted")
+            return propose_response("accepted", request)
         raise AssertionError("unexpected request: %s" % query)
 
     def test_next_molecule_after_profile_auth_is_signed_from_the_continuid_pointer(self):
@@ -118,14 +121,15 @@ class AuthContinuIdSourceWalletTest(unittest.TestCase):
 
             molecule = client.create_molecule()
 
-        self.assertEqual(query_continu_id.call_args_list[-1], mock.call(client.bundle()))
+        self.assertEqual(query_continu_id.call_args_list[-1], mock.call(client.bundle(), "USER"))
         self.assertIn("ContinuId", self.sent[-1])
-        self.assertNotEqual(auth_remainder_position, POINTER_POSITION)
-        self.assertEqual(molecule.sourceWallet.position, POINTER_POSITION)
+        self.assertNotEqual(auth_remainder_position, NEXT_POSITION)
+        self.assertEqual(molecule.sourceWallet.position, NEXT_POSITION)
 
 
 class ProvenReloginTest(unittest.TestCase):
     def setUp(self):
+        new_positions()
         self.bundle = crypto.generate_bundle_hash(SECRET)
         self.pointer_wallet = Wallet(secret=SECRET, token="USER", position=POINTER_POSITION)
 
@@ -136,23 +140,17 @@ class ProvenReloginTest(unittest.TestCase):
         with mock.patch.object(client.client(), "send", side_effect=transport.send):
             try:
                 response = client.request_profile_auth_token(SECRET, encrypt=False)
-            except AuthorizationRejectedException as error:
+            except (AuthorizationRejectedException, InvalidResponseException, WalletCredentialException) as error:
                 return client, transport, error
         return client, transport, response
 
     def _assert_queried_with_user_token(self, transport):
-        # One pointer lookup, filtered to token USER. A molecule signed from an AUTH wallet adds the
-        # unfiltered head lookup JS createMolecule makes for a non-USER source wallet (it supplies
-        # the ContinuID atom's previousPosition).
-        pointer_requests = [request for request in transport.continu_id_requests
-                            if "token" in (request["variables"] or {})]
-        self.assertEqual(len(pointer_requests), 1)
-        pointer_request = pointer_requests[0]
-        self.assertEqual(pointer_request["variables"], {"bundle": self.bundle, "token": "USER"})
-        self.assertIn("token: $token", pointer_request["query"])
+        # Every lookup is filtered to token USER: the pointer lookup, and the head lookup a molecule
+        # signed from an AUTH wallet adds for its ContinuID atom's previousPosition.
+        self.assertGreaterEqual(len(transport.continu_id_requests), 1)
         for request in transport.continu_id_requests:
-            if request is not pointer_request:
-                self.assertEqual(request["variables"], {"bundle": self.bundle})
+            self.assertEqual(request["variables"], {"bundle": self.bundle, "token": "USER"})
+            self.assertIn("token: $token", request["query"])
 
     def test_returning_user_login_is_signed_from_the_continuid_pointer(self):
         pointer = continu_id_wallet(self.bundle, address=self.pointer_wallet.address)
@@ -177,24 +175,30 @@ class ProvenReloginTest(unittest.TestCase):
         self.assertEqual(bound.address, self.pointer_wallet.address)
         self.assertEqual(client.client().get_auth_token(), "offline-auth-token")
 
-    def test_login_without_a_usable_user_pointer_signs_from_a_fresh_auth_wallet(self):
+    def test_first_login_signs_from_a_fresh_auth_wallet(self):
+        client, transport, response = self._login(None, ["accepted"])
+
+        self.assertTrue(response.success())
+        self._assert_queried_with_user_token(transport)
+        self.assertEqual(len(transport.proposals), 1)
+        u_atom = transport.proposals[0].atoms[0]
+        self.assertEqual((u_atom.isotope, u_atom.token), ("U", "AUTH"))
+        self.assertEqual(client.client()._HttpClient__wallet.token, "AUTH")
+
+    def test_an_unusable_pointer_stops_the_login(self):
+        # Only an explicit null means "first login"; these used to sign from a fresh AUTH wallet
         cases = {
-            "no ContinuID wallet": None,
-            "non-USER wallet": continu_id_wallet(self.bundle, token="AUTH", address=None),
-            "empty position": continu_id_wallet(self.bundle, position="", address=None),
-            "address mismatch": continu_id_wallet(self.bundle, address="f" * 64),
+            "non-USER wallet": continu_id_wallet(self.bundle, token="AUTH"),
+            "empty position": continu_id_wallet(self.bundle, position=""),
+            "no address": continu_id_wallet(self.bundle, address=None),
+            "another bundle": continu_id_wallet("0" * 64),
+            "address this secret does not derive": continu_id_wallet(self.bundle, address="f" * 64),
         }
         for name, continu_id in cases.items():
-            client, transport, response = self._login(continu_id, ["accepted"])
-
-            self.assertTrue(response.success(), name)
-            self._assert_queried_with_user_token(transport)
-            self.assertEqual(len(transport.proposals), 1, name)
-            u_atom = transport.proposals[0].atoms[0]
-            self.assertEqual(u_atom.isotope, "U", name)
-            self.assertEqual(u_atom.token, "AUTH", name)
-            self.assertNotEqual(u_atom.position, POINTER_POSITION, name)
-            self.assertEqual(client.client()._HttpClient__wallet.token, "AUTH", name)
+            with self.subTest(name):
+                _, transport, error = self._login(continu_id, ["accepted"])
+                self.assertIsInstance(error, (InvalidResponseException, WalletCredentialException))
+                self.assertEqual(transport.proposals, [])
 
     def test_rejected_pointer_login_falls_back_once_to_a_fresh_auth_wallet(self):
         pointer = continu_id_wallet(self.bundle, address=self.pointer_wallet.address)
@@ -223,7 +227,7 @@ class ProvenReloginTest(unittest.TestCase):
         def send(request, options=None):
             if "ProposeMolecule" in request["query"]:
                 proposals.append(request)
-                return propose_response("accepted")
+                return propose_response("accepted", request)
             return {"data": {"ContinuId": None}, "errors": [{"message": "database unavailable"}]}
 
         with mock.patch.object(client.client(), "send", side_effect=send):
@@ -233,6 +237,9 @@ class ProvenReloginTest(unittest.TestCase):
 
 
 class AuthTokenSnapshotTest(unittest.TestCase):
+    def setUp(self):
+        new_positions()
+
     DATA = {"token": "t", "expiresAt": 4102444800, "pubkey": None, "encrypt": False}
 
     def test_snapshot_of_a_user_bound_token_restores_the_user_wallet(self):

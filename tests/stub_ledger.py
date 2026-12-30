@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Offline stand-in for the validator's GraphQL transport, for client-level tests.
 
-It answers ``ContinuId`` with the USER wallet at a fixed pointer position (derived from the test
+It answers ``ContinuId`` with the USER wallet at a pointer position fresh for each stub (derived from the test
 secret, so the client's signature verifies), ``Balance`` from a per-(token, type) table, and
 accepts every ``ProposeMolecule``, recording the molecule it was sent. Nothing leaves the process.
 """
@@ -18,7 +18,6 @@ from knishioclient.libraries import crypto  # noqa: E402
 from knishioclient.models import Wallet  # noqa: E402
 
 SECRET = "a1b2c3d4e5f6" * 8
-POINTER_POSITION = "c0ffee" + "0" * 58
 
 
 def wallet_row(wallet: Wallet, amount, units=None) -> dict:
@@ -41,7 +40,7 @@ class StubLedger:
     def __init__(self, secret: str = SECRET):
         self.secret = secret
         self.bundle = crypto.generate_bundle_hash(secret)
-        self.pointer = Wallet(secret=secret, token="USER", position=POINTER_POSITION)
+        self.pointer = Wallet(secret=secret, token="USER", position=Wallet.generate_position())
         self.balances = {}
         self.balance_requests = []
         self.wallets = []
@@ -55,7 +54,11 @@ class StubLedger:
         client.set_cell_slug("public")
         client.set_secret(self.secret)
         client.client().send = self.send
+        client.client().send_async = self.send_async
         return client
+
+    async def send_async(self, request, options=None):
+        return self.send(request, options)
 
     def send(self, request, options=None):
         query, variables = request["query"], request["variables"] or {}

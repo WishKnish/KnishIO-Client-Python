@@ -27,6 +27,8 @@ INTROSPECTION_REQUEST = {"query": "query { __schema { types { name } } }", "vari
 
 
 class _FakeResponse(object):
+    status = 200
+
     async def json(self):
         return {"data": {}}
 

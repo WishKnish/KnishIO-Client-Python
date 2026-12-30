@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+from ..libraries import amount
 from ..models import Wallet, TokenUnit
 from .Response import Response
 
@@ -16,7 +17,7 @@ def _wallet_from_data(item):
         batch_id=item.get('batchId'),
         characters=item.get('characters'),
     )
-    wallet.balance = float(item.get('amount') or 0)
+    wallet.balance = amount.from_ledger(item.get('amount'))
     wallet.pubkey = item.get('pubkey')
     # Stackable (NFT) token units (QueryWalletList requests Wallet.tokenUnits; fungible -> []).
     wallet.tokenUnits = [TokenUnit.create_from_graph_ql(u) for u in (item.get('tokenUnits') or [])]

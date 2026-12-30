@@ -9,8 +9,7 @@ class MutationRequestAuthorization(MutationProposeMolecule):
         :param meta: dict - the U-atom meta, e.g. ``{'encrypt': 'false', 'walletPubkey': <pubkey>}``
         """
         self.molecule().init_authorization(meta)
-        self.molecule().sign()
-        self.molecule().check()
+        self.molecule().sign_checked()
 
     def create_response(self, response: dict):
         return ResponseRequestAuthorization(self, response)

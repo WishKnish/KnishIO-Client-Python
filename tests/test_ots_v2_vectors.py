@@ -168,15 +168,15 @@ class ClientOtsVersionTest(unittest.TestCase):
     """Client-level OTS version: the option, version detection for ledger wallets, snapshots."""
 
     SECRET = crypto.generate_secret('TESTSEED')
-    POSITION = '0123456789abcdeffedcba9876543210fedcba9876543210fedcba9876543210'
     UNRELATED = 'c' * 64
 
-    @classmethod
-    def setUpClass(cls):
-        cls.key_v1 = Wallet.generate_key(cls.SECRET, 'USER', cls.POSITION, 1)
-        cls.key_v2 = Wallet.generate_key(cls.SECRET, 'USER', cls.POSITION, 2)
-        cls.address_v1 = Wallet.generate_address(cls.key_v1)
-        cls.address_v2 = Wallet.generate_address(cls.key_v2)
+    def setUp(self):
+        # A client signs only once at a position, so every test gets its own
+        self.POSITION = Wallet.generate_position()
+        self.key_v1 = Wallet.generate_key(self.SECRET, 'USER', self.POSITION, 1)
+        self.key_v2 = Wallet.generate_key(self.SECRET, 'USER', self.POSITION, 2)
+        self.address_v1 = Wallet.generate_address(self.key_v1)
+        self.address_v2 = Wallet.generate_address(self.key_v2)
 
     def _ledger_wallet(self, address):
         return Wallet(secret=None, token='USER', position=self.POSITION, address=address)
